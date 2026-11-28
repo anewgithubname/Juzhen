@@ -1065,8 +1065,56 @@ GPUSampler &gpu_sampler() {
 }
 #endif
 
+// Can the GPU of this build be used on this machine? Decided once, when the
+// module is loaded. A build with a GPU backend also has to run where that GPU
+// is missing (a wheel from PyPI on a laptop, the machine that builds it): the
+// import succeeds, the CPU works, and device="gpu" says why it cannot be used.
+bool &gpu_usable() {
+    static bool usable = false;
+    return usable;
+}
+
+// why not, when it cannot (empty for a build without a GPU backend)
+std::string &gpu_trouble() {
+    static std::string why;
+    return why;
+}
+
+// What is wrong with the device, or "" when there is one. Asked before the
+// backend is set up: its own failure is logged as an error of the library.
+std::string find_gpu() {
+#if defined(CUDA)
+    int count = 0;
+    const cudaError_t status = cudaGetDeviceCount(&count);
+    if (status != cudaSuccess)
+        return std::string("CUDA found no device it can use (") + cudaGetErrorString(status) + ")";
+    if (count == 0)
+        return "CUDA found no device";
+#elif defined(ROCM_HIP)
+    int count = 0;
+    const hipError_t status = hipGetDeviceCount(&count);
+    if (status != hipSuccess)
+        return std::string("ROCm found no device it can use (") + hipGetErrorString(status) + ")";
+    if (count == 0)
+        return "ROCm found no device";
+#endif
+    return "";
+}
+
+// what device="gpu" is answered with when there is no GPU to use
+std::string no_gpu() {
+#ifdef JZ_HAS_GPU
+    return std::string("no GPU can be used here: the ") + kBackend + " backend of this build could not start (" +
+           gpu_trouble() + "). The CPU works: use device='cpu'";
+#else
+    return "this build of juzhen has no GPU backend; use device='cpu'";
+#endif
+}
+
 void manual_seed(int seed) {
     global_rand_gen.seed(seed);
+    if (!gpu_usable())
+        return;
 #ifdef CUDA
     gpu_sampler().setseed(seed);
 #elif defined(ROCM_HIP) || defined(APPLE_SILICON)
@@ -1075,6 +1123,8 @@ void manual_seed(int seed) {
 }
 
 void synchronize() {
+    if (!gpu_usable())
+        return;
 #if defined(CUDA)
     CudaErrorCheck(cudaDeviceSynchronize());
 #elif defined(ROCM_HIP)
@@ -1088,11 +1138,9 @@ void synchronize() {
 bool is_gpu(const std::string &device) {
     if (device == "cpu") return false;
     if (device == "gpu" || device == kBackend) {
-#ifdef JZ_HAS_GPU
+        if (!gpu_usable())
+            throw std::invalid_argument(no_gpu());
         return true;
-#else
-        throw std::invalid_argument("this build of juzhen has no GPU backend; use device='cpu'");
-#endif
     }
     throw std::invalid_argument("unknown device '" + device + "'; use 'cpu' or 'gpu'");
 }
@@ -1524,9 +1572,21 @@ NB_MODULE(_core, m) {
     spdlog::set_level(spdlog::level::warn);
 #endif
 
-    Juzhen::init();
+#ifdef JZ_HAS_GPU
+    gpu_trouble() = find_gpu();
+    if (gpu_trouble().empty()) {
+        try {
+            Juzhen::init();
 #ifdef CUDA
-    gpu_sampler();
+            gpu_sampler();
+#endif
+            gpu_usable() = true;
+        } catch (const std::exception &e) {
+            gpu_trouble() = e.what();
+        }
+    }
+#else
+    Juzhen::init();
 #endif
 
     nb::module_ cpu = m.def_submodule("cpu", "Matrices and layers on the CPU (Matrix<float>).");
@@ -1537,11 +1597,8 @@ NB_MODULE(_core, m) {
 #endif
 
     m.attr("backend") = kBackend;
-#ifdef JZ_HAS_GPU
-    m.attr("has_gpu") = true;
-#else
-    m.attr("has_gpu") = false;
-#endif
+    m.attr("has_gpu") = gpu_usable();  // false too for a GPU build on a machine without that GPU
+    m.attr("no_gpu") = no_gpu();       // the sentence for device="gpu" in that case
     m.attr("project_dir") = PROJECT_DIR;
     m.def("manual_seed", &manual_seed, "seed"_a);
     m.def("synchronize", &synchronize, "Wait until the GPU has finished all queued work.");

@@ -214,7 +214,7 @@ def backend():
 
 
 def has_gpu():
-    """Whether this build can use device="gpu"."""
+    """Whether device="gpu" can be used: the build has a GPU backend and this machine has that GPU."""
     return _core.has_gpu
 
 
@@ -224,7 +224,7 @@ def _device(device):
         return _core.cpu
     if device in ("gpu", _core.backend):
         if not _core.has_gpu:
-            raise ValueError("this build of juzhen has no GPU backend; use device='cpu'")
+            raise ValueError(_core.no_gpu)  # no backend in this build, or no such GPU on this machine
         return _core.gpu
     raise ValueError(f"unknown device {device!r}; use 'cpu' or 'gpu'")
 
