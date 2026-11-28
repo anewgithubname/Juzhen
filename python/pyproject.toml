@@ -3,7 +3,9 @@ requires = ["scikit-build-core>=0.10", "nanobind>=2.0"]
 build-backend = "scikit_build_core.build"
 
 [project]
-name = "juzhen"
+# The distribution is pyjuzhen: the name juzhen on PyPI belongs to an unrelated project. The module it
+# installs is juzhen (import juzhen as jz).
+name = "pyjuzhen"
 version = "0.1.0"
 description = "Python interface to Juzhen, a small and readable C++ matrix and neural network library"
 readme = "README.md"

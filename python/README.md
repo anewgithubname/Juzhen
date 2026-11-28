@@ -155,7 +155,14 @@ See `misc/python_interface_plan.md` for the design.
 
 ## Building
 
-From the repository root:
+The package is called `pyjuzhen` (the name `juzhen` on PyPI belongs to an
+unrelated project); the module it installs is `juzhen`. Wheels that need no
+compiler are built by `.github/workflows/wheels.yml`: the CPU on Windows and
+Linux, the CPU and Metal on Apple silicon. They do not contain the MNIST
+files: download `datasets/MNIST/dataset.zip` from this repository and give its
+folder to `jz.datasets.mnist(path)`.
+
+To build from source, from the repository root:
 
 ```
 pip install ./python                                   # CPU
