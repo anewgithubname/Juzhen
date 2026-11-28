@@ -3,10 +3,20 @@
 Python interface to [Juzhen](https://github.com/anewgithubname/Juzhen), a small,
 readable C++ library of matrices and neural networks.
 
+```
+pip install pyjuzhen
+```
+
+No compiler is needed on Windows (x64), Linux (x64) and macOS on Apple silicon,
+with Python 3.9 to 3.15. The package is called `pyjuzhen`; the module is
+`juzhen`. These packages compute on the CPU, and on the GPU through Metal on a
+Mac; for CUDA or ROCm build from source (see Building).
+
 ```python
 import juzhen as jz
 
-X, Y, X_test, Y_test = jz.datasets.mnist()        # one sample per row
+# the folder with datasets/MNIST/dataset.zip of the repository (not in the pip package)
+X, Y, X_test, Y_test = jz.datasets.mnist("MNIST")  # one sample per row
 
 model = jz.Sequential(jz.Dense(256, activation="relu"), jz.Linear(10))
 model.fit(X, Y, epochs=3, lr=1e-3)
@@ -156,12 +166,11 @@ See `misc/python_interface_plan.md` for the design.
 
 ## Building
 
-The package is called `pyjuzhen` (the name `juzhen` on PyPI belongs to an
-unrelated project); the module it installs is `juzhen`. Wheels that need no
-compiler are built by `.github/workflows/wheels.yml`: the CPU on Windows and
-Linux, the CPU and Metal on Apple silicon. They do not contain the MNIST
+The package is called `pyjuzhen` because the name `juzhen` on PyPI belongs to
+an unrelated project; do not install that one next to it. The wheels on PyPI
+are built by `.github/workflows/wheels.yml`. They do not contain the MNIST
 files: download `datasets/MNIST/dataset.zip` from this repository and give its
-folder to `jz.datasets.mnist(path)`.
+folder to `jz.datasets.mnist(path)`; a build from source finds it by itself.
 
 To build from source, from the repository root:
 
