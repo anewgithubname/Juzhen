@@ -14,6 +14,9 @@ dependencies = ["numpy"]
 [project.optional-dependencies]
 test = ["pytest"]
 
+[project.urls]
+Homepage = "https://github.com/anewgithubname/Juzhen"
+
 [tool.scikit-build]
 minimum-version = "build-system.requires"
 # The CMake project is the whole repository; python/CMakeLists.txt adds the module.
@@ -29,3 +32,36 @@ NVIDIA_CUDA = "OFF"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# The wheels for PyPI, built by .github/workflows/wheels.yml (run cibuildwheel from the repository root:
+# `cibuildwheel python`). One wheel per Python version and system: the CPU on Windows and Linux, the CPU and
+# Metal on Apple silicon. JUZHEN_PROJECT_DIR is empty in all of them: the folder a wheel was built in means
+# nothing on the machine it is installed on.
+[tool.cibuildwheel]
+build = "cp39-* cp310-* cp311-* cp312-* cp313-* cp314-*"
+skip = "*-musllinux_* cp31?t-*"
+archs = "auto64"
+build-verbosity = 1
+test-requires = "pytest"
+# the machines that build the wheels have no GPU that can be relied on: the CPU half is tested there
+test-command = "pytest {package}/tests -q -p no:cacheprovider"
+environment = { JUZHEN_TEST_DEVICES = "cpu" }
+config-settings = { "cmake.define.JUZHEN_PROJECT_DIR" = "" }
+
+[tool.cibuildwheel.linux]
+manylinux-x86_64-image = "manylinux_2_28"
+# the threaded OpenBLAS (libopenblasp); auditwheel copies it into the wheel
+before-all = "dnf install -y openblas-devel"
+config-settings = { "cmake.define.JUZHEN_PROJECT_DIR" = "", "cmake.define.JUZHEN_BLAS_LIBRARY" = "/usr/lib64/libopenblasp.so" }
+
+[tool.cibuildwheel.macos]
+archs = "arm64"
+environment = { JUZHEN_TEST_DEVICES = "cpu", MACOSX_DEPLOYMENT_TARGET = "13.3" }
+config-settings = { "cmake.define.JUZHEN_PROJECT_DIR" = "", "cmake.define.APPLE_SILICON" = "ON" }
+
+[tool.cibuildwheel.windows]
+archs = "AMD64"
+# the C++ runtime (msvcp140.dll) is not on every Windows machine: delvewheel puts it into the wheel
+# (--ignore-existing: OpenBLAS is in it already, installed next to the module)
+before-build = "pip install delvewheel"
+repair-wheel-command = "delvewheel repair --ignore-existing -w {dest_dir} {wheel}"

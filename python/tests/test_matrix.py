@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from conftest import close
+from conftest import GPU, close
 
 import juzhen as jz
 
@@ -254,7 +254,7 @@ class TestDevices:
         close(A.to("cpu"), a)
         assert A.to("cpu").device == "cpu"
 
-    @pytest.mark.skipif(not jz.has_gpu(), reason="needs a GPU build")
+    @pytest.mark.skipif(not GPU, reason="needs a GPU build")
     def test_mixing_devices_says_so(self, rng):
         a, A = pair(rng, "cpu")
         G = A.to("gpu")

@@ -12,6 +12,11 @@ __all__ = ["mnist"]
 
 def _mnist_folder(path):
     if path is None:
+        if not jz._core.project_dir:
+            raise FileNotFoundError(
+                "the MNIST files are not part of the pip package. Download datasets/MNIST/dataset.zip from "
+                "https://github.com/anewgithubname/Juzhen, put it in a folder of its own and pass that folder: "
+                "jz.datasets.mnist(path)")
         path = os.path.join(jz._core.project_dir, "datasets", "MNIST")
     if not os.path.exists(os.path.join(path, "train_x.matrix")):
         archive = os.path.join(path, "dataset.zip")
@@ -28,7 +33,9 @@ def mnist(path=None, one_hot=True):
     X is 60000 x 784 with pixels in [0, 1], Y is 60000 x 10 one-hot; the test
     set has 10000 rows. With one_hot=False, Y holds the class numbers 0 to 9
     instead (a numpy integer array of length 60000). The matrices are on the
-    CPU; path defaults to datasets/MNIST in the Juzhen source tree.
+    CPU; path is the folder with dataset.zip (or the unpacked files) and
+    defaults to datasets/MNIST in the Juzhen source tree the package was
+    built from; a package installed from PyPI has no such tree.
     """
     folder = _mnist_folder(path)
     read = jz.matrixio.read_matrix

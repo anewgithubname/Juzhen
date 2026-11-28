@@ -10,7 +10,7 @@ import re
 
 import numpy as np
 import pytest
-from conftest import close
+from conftest import GPU, close
 
 import juzhen as jz
 from juzhen import nn, optim
@@ -47,7 +47,7 @@ class TestComparisons:
             A < "x"
         with pytest.raises(ValueError, match="cannot be broadcast together for =="):
             A == jz.ones(3, 3, device=device)
-        if jz.has_gpu():
+        if GPU:
             with pytest.raises(ValueError, match="different devices"):
                 A == A.to("gpu" if device == "cpu" else "cpu")
 
@@ -336,7 +336,7 @@ class TestSentencesNotSignatures:
         loss = nn.mse(A, A)
         self.refused(lambda: A * loss, TypeError, "a Loss is not a number in arithmetic")
         other = "gpu" if device == "cpu" else "cpu"
-        if other in ("cpu",) or jz.has_gpu():
+        if other in ("cpu",) or GPU:
             B = A.to(other)
             for call in (lambda: A + B, lambda: A @ B.T, lambda: A ** B, lambda: scaled("*", B)):
                 self.refused(call, ValueError, "different devices")

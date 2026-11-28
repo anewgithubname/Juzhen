@@ -1,0 +1,45 @@
+# Builds the wheels of the Python package (python/) and tests each one in a clean environment:
+# Windows and Linux for the CPU, macOS on Apple silicon for the CPU and Metal. The settings are in
+# python/pyproject.toml under [tool.cibuildwheel]. The wheels are kept as artifacts of the run;
+# nothing is published from here.
+name: wheels
+
+on:
+  push:
+    branches: [main, pip-wheels]
+    tags: ["v*"]
+    paths:
+      - "python/**"
+      - "cpp/**"
+      - "ml/**"
+      - "external/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/wheels.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: wheels-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-14]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install cibuildwheel
+        run: python -m pip install "cibuildwheel>=3.2,<4"
+      - name: Build and test the wheels
+        run: python -m cibuildwheel python --output-dir wheelhouse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.os }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
