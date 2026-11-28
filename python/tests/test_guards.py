@@ -7,10 +7,11 @@ about calls that did stop, but with the binding's list of C++ signatures.
 
 import pathlib
 import re
+import sys
 
 import numpy as np
 import pytest
-from conftest import close
+from conftest import GPU, close
 
 import juzhen as jz
 from juzhen import nn, optim
@@ -47,7 +48,7 @@ class TestComparisons:
             A < "x"
         with pytest.raises(ValueError, match="cannot be broadcast together for =="):
             A == jz.ones(3, 3, device=device)
-        if jz.has_gpu():
+        if GPU:
             with pytest.raises(ValueError, match="different devices"):
                 A == A.to("gpu" if device == "cpu" else "cpu")
 
@@ -251,6 +252,7 @@ class TestArguments:
                 call(labels=one_hot, ignore_index=0)
             call(labels=one_hot)
 
+    @pytest.mark.skipif(sys.version_info < (3, 10), reason="Python 3.9 does not name the class in this error")
     def test_conv_transpose_is_named_in_its_errors(self):
         with pytest.raises(TypeError, match="ConvTranspose2d"):
             nn.ConvTranspose2d(3, 8, 3, 8, 2, output_padding=1)
@@ -336,7 +338,7 @@ class TestSentencesNotSignatures:
         loss = nn.mse(A, A)
         self.refused(lambda: A * loss, TypeError, "a Loss is not a number in arithmetic")
         other = "gpu" if device == "cpu" else "cpu"
-        if other in ("cpu",) or jz.has_gpu():
+        if other in ("cpu",) or GPU:
             B = A.to(other)
             for call in (lambda: A + B, lambda: A @ B.T, lambda: A ** B, lambda: scaled("*", B)):
                 self.refused(call, ValueError, "different devices")

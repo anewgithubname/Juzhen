@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from conftest import close
+from conftest import GPU, close
 
 import juzhen as jz
 from juzhen import nn, optim
@@ -124,7 +124,7 @@ class TestLayers:
         with pytest.raises(ValueError, match="takes 3 features"):
             nn.Sequential(nn.Linear(4, 2), nn.Linear(3, 1))
         other = "gpu" if device == "cpu" else "cpu"
-        if jz.has_gpu():
+        if GPU:
             with pytest.raises(ValueError, match="use x.to"):
                 net(jz.ones(3, 5, device=other))
 

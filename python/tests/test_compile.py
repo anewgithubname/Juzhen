@@ -177,9 +177,15 @@ class TestTakeOver:
 # jz.compile
 
 def bits(result):
-    """The bytes of every matrix and the values of everything else in a result."""
+    """The bytes of every matrix and the values of everything else in a result.
+
+    Every NaN counts as the same NaN. Which sign a NaN gets from two NaNs depends on the order of the
+    operands, and an operation that takes over its right operand reads them the other way round.
+    """
     if isinstance(result, jz.Matrix):
-        return result.shape, result.numpy().tobytes()
+        values = result.numpy()
+        values[np.isnan(values)] = np.nan
+        return result.shape, values.tobytes()
     if isinstance(result, (tuple, list)):
         return [bits(item) for item in result]
     if isinstance(result, dict):

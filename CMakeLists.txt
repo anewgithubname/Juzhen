@@ -3,7 +3,10 @@ cmake_minimum_required(VERSION 3.20 FATAL_ERROR)
 add_subdirectory(external/spdlog)
 
 # set the project directory as a macro, so that we can use it in the code
-add_definitions(-DPROJECT_DIR="${CMAKE_SOURCE_DIR}")
+# (datasets/ is looked for there at run time). A wheel for other machines is
+# built with it empty: the folder it was built in means nothing elsewhere.
+set(JUZHEN_PROJECT_DIR "${CMAKE_SOURCE_DIR}" CACHE STRING "Folder that holds datasets/ at run time")
+add_definitions(-DPROJECT_DIR="${JUZHEN_PROJECT_DIR}")
 
 # do you need GPU support?
 option(NVIDIA_CUDA "Build with NVIDIA CUDA backend" ON)
@@ -13,6 +16,7 @@ option(BLAS_FREE "Build without an external BLAS; CPU gemm/gemv use the handwrit
 set(ROCM_OFFLOAD_ARCH "" CACHE STRING "ROCm offload architecture, e.g. gfx1151")
 # Build the Python module in python/ instead of the tests and examples.
 option(JUZHEN_PYTHON "Build the Python module instead of the tests and examples" OFF)
+set(JUZHEN_BLAS_LIBRARY "" CACHE FILEPATH "Linux and macOS: link this BLAS library instead of the one CMake finds")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -131,6 +135,10 @@ if(BLAS_FREE) # no external BLAS: handwritten kernels, nothing to find or link
     set(BLAS_LIBRARIES "")
     set(OpenBLAS_LIBRARIES "")
     set(OpenBLAS_INCLUDE_DIRS "")
+elseif(UNIX AND JUZHEN_BLAS_LIBRARY) # this BLAS, e.g. the threaded OpenBLAS for a wheel
+    set(BLAS_LIBRARIES "${JUZHEN_BLAS_LIBRARY}")
+    message("BLAS given: ${BLAS_LIBRARIES}")
+    set(OpenBLAS_INCLUDE_DIRS "external/OpenBLAS/include")
 elseif(UNIX) # if we are on linux, look for any BLAS
     find_package(BLAS REQUIRED)
     message("OpenBLAS found: ${OpenBLAS_LIBRARIES}")

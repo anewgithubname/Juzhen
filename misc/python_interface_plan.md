@@ -12,7 +12,7 @@
 由这个目标得出：
 
 1. **用 Python，不发明新语言。** 新语法反而抬高门槛：要学新语法，没有现成的教程和工具，出了错也搜不到答案。Python 是机器学习入门门槛最低的语言，在它上面做一个极简的库最合适。
-2. **安装必须一条命令搞定。** `pip install juzhen` 就能用，不需要编译器、CUDA 或 ROCm。所以打包发布从“锦上添花”变成了**必须做**。先只发 CPU 版和 Metal 版的预编译 wheel，初学者的练习（MNIST、小网络）在 CPU 上就够了。
+2. **安装必须一条命令搞定。** `pip install pyjuzhen` 就能用，不需要编译器、CUDA 或 ROCm（PyPI 上的 `juzhen` 是别人 2022 年注册的无关项目，所以发布名是 `pyjuzhen`，导入名仍是 `juzhen`）。所以打包发布从“锦上添花”变成了**必须做**。先只发 CPU 版和 Metal 版的预编译 wheel，初学者的练习（MNIST、小网络）在 CPU 上就够了。
 3. **数据布局是“每行一个样本”**（N×d），见 5.1。
 4. **接口分层，从简单到底层：**
    - 第一层：`fit()` / `evaluate()`，五行代码完成训练；
@@ -359,6 +359,8 @@ for epoch in range(5):
 | 第 1 步（**已实现**） | `Matrix`、逐元素运算、numpy 互转、pytest | 中 | 用 nvcc / hipcc 编译 nanobind |
 | 第 2 步（**已实现**） | `nn`、`optim`、损失函数、checkpoint，用 MNIST 跑通端到端 | 中 | 层和 `Sequential` 的生命周期 |
 | 第 3 步 | 打包成 wheel 发布（**必须做**，先发 CPU 版和 Metal 版）；计算时释放 GIL，另加一把 Juzhen 自己的锁 | 高 | 跨平台、跨 GPU 后端打包 |
+
+**第 3 步的进展（2026-11-28）。** `.github/workflows/wheels.yml` 用 cibuildwheel 在 GitHub Actions 上编出 21 个 wheel：Windows 和 Linux 的 CPU 版、Apple 芯片 macOS 的 CPU 加 Metal 版，各覆盖 Python 3.9 到 3.15，每个都装进干净环境跑过 `python/tests`。发布名是 `pyjuzhen`。CI 的机器上 GPU 靠不住，所以 Metal 那一半是把 CI 编出的包拿到 M2 上测的（523 个通过）；Linux 的包另在一台 Ubuntu 24.04 上测过。还没有做的：上传到 PyPI（要先在 PyPI 上把这个仓库登记为可信发布来源）、CUDA 和 ROCm 的包、源码包（`pyproject.toml` 在 `python/` 里而 CMake 工程是整个仓库，现在打不出能独立编译的源码包）、释放 GIL。
 
 **验证是瓶颈。** 每加一个绑定，都要在每个后端上验证。所以先把 CPU 版做好，再逐个加 GPU 后端。
 
