@@ -45,6 +45,16 @@ if(MSVC)
     target_compile_options(_core PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
 endif()
 
+# A wheel for PyPI does not carry the CUDA libraries: NVIDIA publishes them as packages
+# (nvidia-cublas-cu12 and the like), which pip installs next to juzhen, in
+# site-packages/nvidia/<name>/lib. The module looks for them there first, then where the
+# system has them. See python/tools/cuda_variant.py.
+option(JUZHEN_NVIDIA_PACKAGES "Find the CUDA libraries in NVIDIA's pip packages at run time" OFF)
+if(NVIDIA_CUDA AND JUZHEN_NVIDIA_PACKAGES AND UNIX)
+    set_target_properties(_core PROPERTIES INSTALL_RPATH
+        "$ORIGIN/../nvidia/cuda_runtime/lib;$ORIGIN/../nvidia/cublas/lib;$ORIGIN/../nvidia/curand/lib;$ORIGIN/../nvidia/cudnn/lib")
+endif()
+
 install(TARGETS _core LIBRARY DESTINATION juzhen)
 
 # Windows does not look in PATH for the DLLs of an extension module, so
