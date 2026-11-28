@@ -13,13 +13,14 @@ This rewrites the name, the requirements and the build options. It is run on a c
 """
 import pathlib
 
-# The libraries the module links: cudart, cuBLAS, cuRAND and cuDNN, in the versions of CUDA 12.6 or later
-# and cuDNN 9. A library of CUDA 12 runs code built with an earlier 12.x toolkit, not the other way round.
+# The libraries the module links: cudart, cuBLAS, cuRAND and cuDNN, in the versions the wheels are built
+# with (CUDA 12.9, see .github/workflows/wheels.yml) or later ones of CUDA 12 and cuDNN 9. A library of
+# CUDA 12 runs code built with an earlier 12.x toolkit, not the other way round.
 REQUIREMENTS = [
     "numpy",
-    "nvidia-cuda-runtime-cu12>=12.6",
-    "nvidia-cublas-cu12>=12.6",
-    "nvidia-curand-cu12>=10.3.7",
+    "nvidia-cuda-runtime-cu12>=12.9",
+    "nvidia-cublas-cu12>=12.9",
+    "nvidia-curand-cu12>=10.3.10",
     "nvidia-cudnn-cu12>=9.5,<10",
 ]
 # Kernels for every generation from the GTX 10 series (sm_61) on; a newer card runs the nearest older one.

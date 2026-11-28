@@ -10,7 +10,7 @@ name: wheels
 
 on:
   push:
-    branches: [main, pip-wheels]
+    branches: [main, cuda-wheels]
     tags: ["v*"]
     paths:
       - "python/**"
@@ -51,6 +51,57 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.os }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  # The CUDA wheels are the project pyjuzhen-cu12: the same module built with the CUDA backend, which takes
+  # the CUDA libraries from NVIDIA's own packages on PyPI (see python/tools/cuda_variant.py). The machines
+  # here have no NVIDIA card, so the CPU half is tested, and that the module starts without its GPU; the
+  # GPU half is tested by hand on a machine that has one before a release.
+  cuda:
+    name: linux, CUDA 12
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true  # external/spdlog
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Turn the project into pyjuzhen-cu12
+        run: python python/tools/cuda_variant.py
+      - name: Install cibuildwheel
+        run: python -m pip install "cibuildwheel>=4.3,<5"
+      - name: Build the wheels and test their CPU half
+        env:
+          # the compiler and the headers of CUDA 12.9 and cuDNN 9, from NVIDIA's repository for RHEL 8
+          CIBW_BEFORE_ALL_LINUX: >-
+            dnf install -y openblas-devel &&
+            curl -fsSL -o /etc/yum.repos.d/cuda-rhel8.repo
+            https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo &&
+            dnf install -y cuda-nvcc-12-9 cuda-cudart-devel-12-9 cuda-cccl-12-9
+            libcublas-devel-12-9 libcurand-devel-12-9 libcudnn9-devel-cuda-12 &&
+            rpm -qa | grep -i -E "cuda|cublas|curand|cudnn" | sort
+          CIBW_ENVIRONMENT_LINUX: >-
+            JUZHEN_TEST_DEVICES=cpu
+            CUDACXX=/usr/local/cuda-12.9/bin/nvcc
+            PATH=/usr/local/cuda-12.9/bin:$PATH
+          # OpenBLAS goes into the wheel; the CUDA libraries stay out (they are requirements)
+          CIBW_REPAIR_WHEEL_COMMAND_LINUX: >-
+            auditwheel repair
+            --exclude libcudart.so.12 --exclude libcublas.so.12 --exclude libcublasLt.so.12
+            --exclude libcurand.so.10 --exclude libcudnn.so.9
+            -w {dest_dir} {wheel}
+          # every test environment downloads 1.4 GB of NVIDIA's libraries: the oldest and the newest Python
+          CIBW_TEST_SKIP: "cp310-* cp311-* cp312-* cp313-* cp314-*"
+        run: python -m cibuildwheel python --output-dir wheelhouse
+      - name: Check the metadata and the description PyPI will show
+        run: |
+          python -m pip install twine
+          python -m twine check --strict wheelhouse/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cu12-wheels-linux
           path: wheelhouse/*.whl
           if-no-files-found: error
 
