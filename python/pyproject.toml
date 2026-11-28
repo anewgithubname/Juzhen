@@ -66,3 +66,5 @@ archs = "AMD64"
 # The C++ runtime is linked into the module (/MT). msvcp140.dll is not on every Windows machine, and the
 # copy on the build machine can be older than its compiler. OpenBLAS is installed next to the module.
 config-settings = { "cmake.define.JUZHEN_PROJECT_DIR" = "", "cmake.define.CMAKE_MSVC_RUNTIME_LIBRARY" = "MultiThreaded" }
+# so there is nothing for delvewheel to add, and it does not look for OpenBLAS inside the wheel
+repair-wheel-command = ""
