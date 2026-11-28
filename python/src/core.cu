@@ -508,9 +508,23 @@ struct Index {
     size_t size() const { return contiguous ? stop - start : list.size(); }
 };
 
+// The name of an object's type, as the messages below test and print it:
+// "juzhen._core.cpu.Matrix", "numpy.ndarray", "list". For a matrix it is not
+// read from tp_name: nanobind's classes carry only the bare name ("Matrix")
+// there on Python 3.9.
+std::string python_type_name(nb::handle h) {
+    if (nb::isinstance<Matrix<float>>(h))
+        return "juzhen._core.cpu.Matrix";
+#ifdef JZ_HAS_GPU
+    if (nb::isinstance<Matrix<GPU>>(h))
+        return "juzhen._core.gpu.Matrix";
+#endif
+    return Py_TYPE(h.ptr())->tp_name;
+}
+
 // what can index a matrix, and what was given instead
 std::string bad_index(nb::handle item) {
-    const std::string type = Py_TYPE(item.ptr())->tp_name;
+    const std::string type = python_type_name(item);
     std::string got = "a " + type;
     if (item.is_none() || type == "ellipsis")
         got = std::string(item.is_none() ? "None" : "...") +
@@ -558,7 +572,7 @@ Index parse_index(nb::handle key, size_t n, const char *what) {
                 index.list.push_back((size_t)(start + (Py_ssize_t)k * step));
         }
     } else if (PySequence_Check(key.ptr())) {  // a list or an array of ints
-        const std::string type = Py_TYPE(key.ptr())->tp_name;
+        const std::string type = python_type_name(key);
         if (type == "juzhen._core.cpu.Matrix" || type == "juzhen._core.gpu.Matrix")
             throw nb::type_error("a matrix cannot be indexed with a matrix (masks are not supported); use row "
                                  "numbers, for example X[np.flatnonzero((A > 0).numpy())] for an n x 1 mask");
@@ -1167,7 +1181,7 @@ void bind_training(nb::module_ &sub) {
             *p.value = plain_copy(value);
         }, "value"_a, "Set the parameter to a copy of value (same shape, e.g. for a custom initialization).")
         .def("assign", [](const ParameterRef<D> &p, nb::handle value) {
-            const std::string type = Py_TYPE(value.ptr())->tp_name;
+            const std::string type = python_type_name(value);
             const std::string mine = device_name<D>();
             if (type == "juzhen._core.cpu.Matrix" || type == "juzhen._core.gpu.Matrix")
                 throw std::invalid_argument("parameter '" + p.name + "' is on '" + mine +
@@ -1366,7 +1380,7 @@ void bind(nb::module_ &top, nb::module_ &sub) {
             const Cmp c = op;
             cls.def(name, [c](const Mat &a, const Mat &b) { return compare(a, b, c); });
             cls.def(name, [c](const Mat &a, nb::handle other) -> nb::object {
-                const std::string type = Py_TYPE(other.ptr())->tp_name;
+                const std::string type = python_type_name(other);
                 // a Python or numpy number (handled here, not by a `double`
                 // overload: this overload would win for an int and say
                 // "not comparable")
@@ -1402,7 +1416,7 @@ void bind(nb::module_ &top, nb::module_ &sub) {
                            "__itruediv__", "__pow__"}) {
         const std::string name = op;
         cls.def(op, [name](const Mat &, nb::handle other) -> nb::object {
-            const std::string type = Py_TYPE(other.ptr())->tp_name;
+            const std::string type = python_type_name(other);
             const std::string mine = std::is_same_v<D, float> ? "cpu" : "gpu";
             if (type == "numpy.ndarray" || type == "list" || type == "tuple")
                 throw nb::type_error(("a juzhen matrix cannot be combined with a " + type +

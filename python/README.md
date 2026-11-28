@@ -103,7 +103,8 @@ layers themselves run at the speed of C++.
 `@jz.compile` does this for a whole function. The first call records the
 function's matrix operations; later calls run the record, in which an
 expression written twice is computed once and a result goes into a matrix
-that nothing reads again. The results have the same bits as without it.
+that nothing reads again. The results have the same bits as without it
+(only a NaN may come out with the other sign).
 
 ```python
 @jz.compile

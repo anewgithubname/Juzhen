@@ -7,6 +7,7 @@ about calls that did stop, but with the binding's list of C++ signatures.
 
 import pathlib
 import re
+import sys
 
 import numpy as np
 import pytest
@@ -251,6 +252,7 @@ class TestArguments:
                 call(labels=one_hot, ignore_index=0)
             call(labels=one_hot)
 
+    @pytest.mark.skipif(sys.version_info < (3, 10), reason="Python 3.9 does not name the class in this error")
     def test_conv_transpose_is_named_in_its_errors(self):
         with pytest.raises(TypeError, match="ConvTranspose2d"):
             nn.ConvTranspose2d(3, 8, 3, 8, 2, output_padding=1)
