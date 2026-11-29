@@ -4,6 +4,8 @@
     python learning_vs_torch.py all --devices cpu
     python learning_vs_torch.py run --lib juzhen --device gpu --out juzhen_gpu.json
     python learning_vs_torch.py compare juzhen_gpu.json torch_gpu.json     # torch file optional
+    python learning_vs_torch.py run --lib mlx --device gpu --out mlx_gpu.json      # Apple's MLX, on a Mac
+    python learning_vs_torch.py compare juzhen_gpu.json mlx_gpu.json
 
 The companion of linalg_vs_torch.py, one level up: whole programs instead of single operations. Each is
 written three times, for Juzhen, for PyTorch and (the four without a network) for numpy in float64, on the
@@ -25,6 +27,9 @@ has one); on the other device the CNN is left out.
 
 Each library runs in a process of its own. A program runs twice and the second run is timed, from its first
 step to the moment the device has finished its last; the time is per step, in milliseconds.
+
+MLX builds a graph and computes it when asked. Its programs ask at the end of every step (mx.eval), as its
+own examples do; --mlx-compile also hands each training step to mx.compile.
 """
 import argparse
 import json
@@ -363,6 +368,144 @@ def torch_programs(d, device):
             "CNN classifier": cnn}, sync
 
 
+# ------------------------------------------------------------------ MLX
+
+def mlx_programs(d, device, compiled=False):
+    import numpy as np
+    import mlx.core as mx
+    import mlx.nn as nn
+    import mlx.optimizers as optim
+    from mlx.utils import tree_flatten, tree_unflatten
+    mx.set_default_device(mx.gpu if device == "gpu" else mx.cpu)
+    sync = getattr(mx, "synchronize", lambda: None)
+
+    def on(a):
+        a = mx.array(a if a.dtype == np.float32 else a.astype(np.int32))
+        mx.eval(a)
+        return a
+
+    def least_squares():
+        X, y = map(on, d["ls"])
+        w = mx.zeros((X.shape[1], 1))
+        yield
+        for _ in range(100):
+            w = w - (X.T @ (X @ w - y)) * (0.2 * 2 / X.shape[0])
+            mx.eval(w)
+        yield 100
+        yield {"loss": mx.mean((X @ w - y) ** 2).item()}
+
+    def logistic():
+        X, y = map(on, d["logit"])
+        w = mx.zeros((X.shape[1], 1))
+        yield
+        for _ in range(100):
+            w = w - (X.T @ (mx.sigmoid(X @ w) - y)) / X.shape[0]
+            mx.eval(w)
+        yield 100
+        p = mx.sigmoid(X @ w)
+        yield {"loss": -mx.mean(y * mx.log(p) + (1 - y) * mx.log(1 - p)).item(),
+               "accuracy": mx.mean(((p > 0.5) == (y > 0.5)).astype(mx.float32)).item()}
+
+    def kmeans():
+        X, C = map(on, d["kmeans"])
+        x2 = (X * X).sum(1, keepdims=True)
+        mx.eval(x2)
+        yield
+        for _ in range(10):
+            D = x2 - 2 * (X @ C.T) + (C * C).sum(1)[None]
+            H = (D == D.min(1, keepdims=True)).astype(mx.float32)
+            C = (H.T @ X) / H.sum(0)[:, None]
+            mx.eval(C)
+        yield 10
+        D = x2 - 2 * (X @ C.T) + (C * C).sum(1)[None]
+        yield {"mean squared distance": D.min(1).mean().item()}
+
+    def power():
+        A = on(d["power"])
+        v = mx.ones((A.shape[0], 1)) / np.sqrt(A.shape[0])
+        yield
+        for _ in range(50):
+            v = A @ v
+            v = v / mx.sqrt((v * v).sum())
+            mx.eval(v)
+        yield 50
+        yield {"eigenvalue": (v.T @ A @ v).item()}
+
+    def only(tree, name):
+        return tree_unflatten([(k, v) for k, v in tree_flatten(tree) if k.endswith(name)])
+
+    def train(net, weights, X, Y, loss_fn, lr, batch=BATCH):
+        with_weights = [m for m in net.layers if isinstance(m, (nn.Linear, nn.Conv2d))]
+        for m, w in zip(with_weights, weights):
+            m.weight = mx.array(w)
+            m.bias = mx.zeros_like(m.bias)
+        # as Juzhen's AdamW: the weights decay, the biases do not; and with the bias correction MLX leaves out
+        opt_w = optim.AdamW(learning_rate=lr, weight_decay=0.01, bias_correction=True)
+        opt_b = optim.AdamW(learning_rate=lr, weight_decay=0.0, bias_correction=True)
+        mx.eval(net.parameters())
+        loss_and_grad = nn.value_and_grad(net, lambda x, y: loss_fn(net(x), y))
+
+        def step(x, y):
+            loss, grads = loss_and_grad(x, y)
+            opt_w.update(net, only(grads, "weight"))
+            opt_b.update(net, only(grads, "bias"))
+            return loss
+
+        state = [net.state, opt_w.state, opt_b.state]
+        if compiled:
+            step = mx.compile(step, inputs=state, outputs=state)
+        steps = len(X) // batch
+        xs = [on(X[i * batch:(i + 1) * batch]) for i in range(steps)]
+        ys = [on(Y[i * batch:(i + 1) * batch]) for i in range(steps)]
+        losses = []
+        yield
+        for x, y in zip(xs, ys):
+            loss = step(x, y)
+            mx.eval(state, loss)
+            losses.append(loss)
+        yield steps
+        yield net, [l.item() for l in losses]
+
+    def classifier():
+        X, y, Xt, yt = d["classify"]
+        net = nn.Sequential(nn.Linear(64, 256), nn.ReLU(), nn.Linear(256, 256), nn.ReLU(), nn.Linear(256, 10))
+        run = train(net, d["classify_weights"], X, y, lambda p, t: nn.losses.cross_entropy(p, t, reduction="mean"), 1e-3)
+        yield next(run)
+        yield next(run)
+        net, losses = next(run)
+        yield {"losses": losses, "test accuracy": float(np.mean(np.array(mx.argmax(net(on(Xt)), axis=1)) == yt))}
+
+    def regression():
+        X, Y = d["regress"]
+        net = nn.Sequential(nn.Linear(1, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, 1))
+        run = train(net, d["regress_weights"], X, Y, lambda p, t: ((p - t) ** 2).sum(1).mean(), 3e-3)
+        yield next(run)
+        yield next(run)
+        net, losses = next(run)
+        yield {"losses": losses}
+
+    def cnn():
+        X, y, Xt, yt = d["images"]
+        # MLX keeps images as height x width x channels: the kernels and the columns of the last layer,
+        # which the data has in PyTorch's order, are reordered once here
+        k1, k2, last = d["image_weights"]
+        weights = [k1.transpose(0, 2, 3, 1), k2.transpose(0, 2, 3, 1),
+                   last.reshape(4, 8, 6, 6).transpose(0, 2, 3, 1).reshape(4, 288)]
+        net = nn.Sequential(lambda x: x.reshape(-1, 12, 12, 1), nn.Conv2d(1, 8, 3, padding=1), nn.ReLU(),
+                            nn.Conv2d(8, 8, 3, padding=1, stride=2), nn.ReLU(), lambda x: x.reshape(x.shape[0], -1),
+                            nn.Linear(288, 4))
+        run = train(net, weights, X, y, lambda p, t: nn.losses.cross_entropy(p, t, reduction="mean"), 1e-3,
+                    batch=CNN_BATCH)
+        yield next(run)
+        yield next(run)
+        net, losses = next(run)
+        yield {"losses": losses, "test accuracy": float(np.mean(np.array(mx.argmax(net(on(Xt)), axis=1)) == yt))}
+
+    return {"least squares": least_squares, "logistic regression": logistic, "k-means": kmeans,
+            "power iteration": power, "MLP classifier": classifier, "MLP regression": regression,
+            "CNN classifier": cnn}, sync
+
+
 # ------------------------------------------------------------------ running and comparing
 
 def timed(program, sync):
@@ -377,7 +520,7 @@ def timed(program, sync):
     return next(run), seconds / steps * 1e3
 
 
-def run(lib, device, out):
+def run(lib, device, out, mlx_compile=False):
     d = data()
     if lib == "numpy":
         report = {"environment": {"lib": "numpy float64"}, "results": {n: p() for n, p in numpy_programs(d).items()}}
@@ -386,12 +529,16 @@ def run(lib, device, out):
             if device == "gpu" and torch_gpu() is None:
                 sys.exit("this PyTorch has no GPU device")
             programs, sync = torch_programs(d, device)
+        elif lib == "mlx":
+            programs, sync = mlx_programs(d, device, mlx_compile)
         else:
             import juzhen as jz
             if device == "gpu" and not jz.has_gpu():
                 sys.exit("this Juzhen build has no GPU")
             programs, sync = juzhen_programs(d, device)
         report = {"environment": environment(lib, device), "results": {}}
+        if mlx_compile:
+            report["environment"]["compiled steps"] = True
         for name in PROGRAMS:
             try:
                 timed(programs[name], sync)                  # the first run warms everything up
@@ -415,11 +562,12 @@ def compare(juzhen_file, torch_file=None, numpy_file=None):
     ours = json.load(open(juzhen_file))
     theirs = json.load(open(torch_file)) if torch_file else None
     reference = json.load(open(numpy_file))["results"] if numpy_file else {}
+    lib = theirs["environment"]["lib"] if theirs else "torch"                  # torch or mlx
     print(f"\n## {ours['environment']['device']}")
     print("juzhen:", json.dumps(ours["environment"]))
     if theirs:
-        print("torch: ", json.dumps(theirs["environment"]))
-    print("\n| program | quantity | juzhen | torch | numpy float64 | agree |")
+        print(f"{lib}: ", json.dumps(theirs["environment"]))
+    print(f"\n| program | quantity | juzhen | {lib} | numpy float64 | agree |")
     print("|---|---|---|---|---|---|")
     bad = 0
 
@@ -457,8 +605,8 @@ def compare(juzhen_file, torch_file=None, numpy_file=None):
             if quantity not in mine:
                 print(f"| {name} | {quantity} | | | {value:.6g} | |")
     if theirs:
-        print("\nmilliseconds per step; the last column is torch / juzhen (above 1: juzhen is faster)\n")
-        print("| program | juzhen | torch | torch / juzhen |")
+        print(f"\nmilliseconds per step; the last column is {lib} / juzhen (above 1: juzhen is faster)\n")
+        print(f"| program | juzhen | {lib} | {lib} / juzhen |")
         print("|---|---|---|---|")
         for name in PROGRAMS:
             if name in left_out or name not in theirs["results"]:
@@ -493,19 +641,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     p = commands.add_parser("run")
-    p.add_argument("--lib", choices=["juzhen", "torch", "numpy"], required=True)
+    p.add_argument("--lib", choices=["juzhen", "torch", "mlx", "numpy"], required=True)
     p.add_argument("--device", choices=["cpu", "gpu"], default="cpu")
     p.add_argument("--out", required=True)
+    p.add_argument("--mlx-compile", action="store_true", help="MLX: compile each training step (mx.compile)")
     p = commands.add_parser("all")
     p.add_argument("--devices", nargs="+", choices=["cpu", "gpu"], default=["cpu", "gpu"])
     p.add_argument("--folder", default="learning_vs_torch_results")
     p = commands.add_parser("compare")
     p.add_argument("juzhen_file")
-    p.add_argument("torch_file", nargs="?")
+    p.add_argument("torch_file", nargs="?", help="the other library's file: PyTorch's or MLX's")
     p.add_argument("--numpy", dest="numpy_file")
     args = parser.parse_args()
     if args.command == "run":
-        run(args.lib, args.device, args.out)
+        run(args.lib, args.device, args.out, args.mlx_compile)
     elif args.command == "all":
         sys.exit(1 if run_all(args.devices, args.folder) else 0)
     else:
