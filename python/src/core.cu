@@ -28,6 +28,7 @@
 #include <memory>
 #include <type_traits>
 #include <streambuf>
+#include <vector>
 
 #include "../../cpp/juzhen.hpp"
 #include "../../ml/checkpoint.hpp"
@@ -782,8 +783,17 @@ Matrix<D> abs_of(const Matrix<D> &m) {
     return elemwise([] __GPU_CPU__(float x) { return fabsf(x); }, m);
 }
 
+// What topk's reduce() gives, each group's k values followed by its k positions, as two matrices.
+template <class D>
+std::tuple<Matrix<D>, Matrix<D>> values_and_positions(const Matrix<D> &both, int k, int axis) {
+    if (axis == 0)
+        return {take_block(both, 0, k, 0, both.num_col()), take_block(both, k, 2 * k, 0, both.num_col())};
+    return {take_block(both, 0, both.num_row(), 0, k), take_block(both, 0, both.num_row(), k, 2 * k)};
+}
+
 // The k largest (or smallest) values along an axis, in order, and their
-// positions (as floats). NaNs are skipped.
+// positions (as floats). NaNs are skipped; of equal numbers the one at the
+// lower position comes first.
 template <class D>
 std::tuple<Matrix<D>, Matrix<D>> topk_axis(const Matrix<D> &m, int k, int axis, bool largest) {
     check_axis(axis);
@@ -791,42 +801,64 @@ std::tuple<Matrix<D>, Matrix<D>> topk_axis(const Matrix<D> &m, int k, int axis, 
     if (k < 1 || (size_t)k > n)
         throw std::invalid_argument("k must be between 1 and " + std::to_string(n) + ", got " +
                                     std::to_string(k));
-    // On a GPU each group is one thread that goes through its numbers k times: right for the 2000
-    // rows of a nearest-neighbour search, slow for the one row of scores a language model samples
-    // from (the 40 largest of 4096: 1.8 ms on an RTX 4090, 3.5 ms on an RTX 4060, 18 ms with ROCm on
-    // a Radeon 8060S; 0.2 to 0.6 ms through the host). The positions are read on the host afterwards
-    // in any case, so a selection that is little work (about a millisecond there) is done there.
-    if constexpr (!std::is_same_v<D, float>) {
-        const size_t groups = axis == 0 ? m.num_col() : m.num_row();
-        if (groups * (size_t)k * n <= 1500000) {
+    if constexpr (std::is_same_v<D, float>) {
+        // On the CPU: a group's numbers with their positions, the k best moved to the front and put
+        // in order. The time is linear in the size of the group, whatever k is.
+        return values_and_positions(reduce([=](float *v, float *out, int len, int) {
+            std::vector<std::pair<float, int>> numbers;
+            numbers.reserve(len);
+            for (int j = 0; j < len; ++j)
+                if (v[j] == v[j]) numbers.emplace_back(v[j], j);
+            const auto better = [largest](const std::pair<float, int> &a, const std::pair<float, int> &b) {
+                return a.first != b.first ? (largest ? a.first > b.first : a.first < b.first) : a.second < b.second;
+            };
+            const int found = std::min(k, (int)numbers.size());
+            if (found < (int)numbers.size())
+                std::nth_element(numbers.begin(), numbers.begin() + found, numbers.end(), better);
+            std::sort(numbers.begin(), numbers.begin() + found, better);
+            for (int i = 0; i < k; ++i) {
+                out[i] = i < found ? numbers[i].first : NAN;
+                out[k + i] = i < found ? (float)numbers[i].second : -1.0f;
+            }
+        }, m, axis, 2 * k), k, axis);
+    } else {
+        // On a GPU each group is one thread that goes through its numbers k times. That is right for
+        // the 2000 rows of a nearest-neighbour search and slow for a few rows: the 40 largest of one
+        // row of 4096 scores, what a language model samples from, took 1.8 ms on an RTX 4090, 3.5 ms
+        // on an RTX 4060 and 18 ms with ROCm on a Radeon 8060S. The positions are read on the host
+        // afterwards in any case, so up to a million numbers (8 ms of selecting there) go to the host.
+        // On Metal reduce() works on the host itself, so everything does.
+#ifdef APPLE_SILICON
+        const bool on_host = true;
+#else
+        const bool on_host = (axis == 0 ? m.num_col() : m.num_row()) * n <= 1000000;
+#endif
+        if (on_host) {
             auto [values, positions] = topk_axis(host(m), k, axis, largest);
             return {to_device<D>(std::move(values)), to_device<D>(std::move(positions))};
         }
-    }
-    // the selection overwrites what it has taken, so it runs on a copy; with
-    // the sign flipped, the smallest values are the largest
-    const float sign = largest ? 1.0f : -1.0f;
-    Matrix<D> work = m * sign;
-    // each group gets 2k results: the values, then the positions
-    Matrix<D> both = reduce([=] __GPU_CPU__(float *v, float *out, int len, int) {
-        for (int i = 0; i < k; ++i) {
-            int best = -1;
-            float best_value = 0;  // kept in a register, not reread from v
-            for (int j = 0; j < len; ++j) {
-                const float x = v[j];
-                if (x == x && (best < 0 || x > best_value)) {
-                    best = j;
-                    best_value = x;
+        // the selection overwrites what it has taken, so it runs on a copy; with
+        // the sign flipped, the smallest values are the largest
+        const float sign = largest ? 1.0f : -1.0f;
+        Matrix<D> work = m * sign;
+        // each group gets 2k results: the values, then the positions
+        return values_and_positions(reduce([=] __GPU_CPU__(float *v, float *out, int len, int) {
+            for (int i = 0; i < k; ++i) {
+                int best = -1;
+                float best_value = 0;  // kept in a register, not reread from v
+                for (int j = 0; j < len; ++j) {
+                    const float x = v[j];
+                    if (x == x && (best < 0 || x > best_value)) {
+                        best = j;
+                        best_value = x;
+                    }
                 }
+                out[i] = best < 0 ? NAN : sign * best_value;
+                out[k + i] = (float)best;
+                if (best >= 0) v[best] = NAN;
             }
-            out[i] = best < 0 ? NAN : sign * best_value;
-            out[k + i] = (float)best;
-            if (best >= 0) v[best] = NAN;
-        }
-    }, work, axis, 2 * k);
-    if (axis == 0)
-        return {take_block(both, 0, k, 0, both.num_col()), take_block(both, k, 2 * k, 0, both.num_col())};
-    return {take_block(both, 0, both.num_row(), 0, k), take_block(both, 0, both.num_row(), k, 2 * k)};
+        }, work, axis, 2 * k), k, axis);
+    }
 }
 
 // m arranged so that the groups of an axis are its columns (no copy)

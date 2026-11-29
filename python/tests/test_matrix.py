@@ -193,8 +193,8 @@ class TestFunctions:
         close(jz.abs(A), np.abs(a))
 
     @pytest.mark.parametrize("largest", [True, False])
-    # a GPU does a small selection on the host and a large one (the last shape) on the device
-    @pytest.mark.parametrize("shape", [(1, 9), (6, 9), (20, 9), (300, 1300)])
+    # CUDA and ROCm select up to a million numbers on the host and more (the last shape) on the device
+    @pytest.mark.parametrize("shape", [(1, 9), (6, 9), (20, 9), (300, 3400)])
     def test_topk(self, device, rng, largest, shape):
         a, A = pair(rng, device, shape)
         order = np.argsort(-a if largest else a, axis=1, kind="stable")[:, :4]
@@ -207,6 +207,25 @@ class TestFunctions:
         assert A.numpy() == pytest.approx(a)  # the input is left alone
         with pytest.raises(ValueError, match="k must be"):
             jz.topk(A, shape[1] + 1)
+
+    @pytest.mark.parametrize("largest", [True, False])
+    def test_topk_ties_and_missing_numbers(self, device, largest):
+        # equal numbers in the order of their positions, NaN left out, and a group with fewer than k
+        # numbers filled up with NaN and position -1: on the host and (the wide matrix) on the device
+        rng = np.random.default_rng(5)
+        for shape in ((7, 12), (300, 3400)):
+            a = rng.integers(0, 4, shape).astype(np.float32)        # many ties
+            a[rng.random(shape) < 0.3] = np.nan
+            a[0, 3:] = np.nan                                       # three numbers in the first row
+            a[1] = np.nan                                           # none in the second
+            k = 5
+            values, positions = jz.topk(jz.array(a, device=device), k, largest=largest)
+            key = np.where(np.isnan(a), np.inf, -a if largest else a)
+            order = np.argsort(key, axis=1, kind="stable")[:, :k]
+            expected = np.take_along_axis(a, order, 1)
+            missing = np.isnan(expected)
+            assert positions.tolist() == np.where(missing, -1, order).tolist()
+            np.testing.assert_array_equal(values.numpy(), expected)
 
     def test_softmax_logsumexp(self, device, rng):
         a, A = pair(rng, device, (4, 6))
