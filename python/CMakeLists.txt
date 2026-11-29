@@ -56,18 +56,28 @@ if(NVIDIA_CUDA AND JUZHEN_NVIDIA_PACKAGES AND UNIX)
         "$ORIGIN/../nvidia/cuda_runtime/lib;$ORIGIN/../nvidia/cublas/lib;$ORIGIN/../nvidia/curand/lib;$ORIGIN/../nvidia/cudnn/lib")
 endif()
 
+# The same for ROCm on Windows. AMD publishes ROCm as pip packages on its own server
+# (they are what its PyTorch build for Windows runs on): the runtime in
+# site-packages/_rocm_sdk_core/bin, the math libraries in
+# site-packages/_rocm_sdk_libraries_custom/bin. See python/tools/rocm_variant.py.
+option(JUZHEN_ROCM_PACKAGES "Find the ROCm libraries in AMD's pip packages at run time" OFF)
+
 install(TARGETS _core LIBRARY DESTINATION juzhen)
 
 # Windows does not look in PATH for the DLLs of an extension module, so
 # juzhen/__init__.py adds the GPU runtime's folder, recorded here.
-# A wheel for PyPI (JUZHEN_NVIDIA_PACKAGES) records no folder of the build machine:
-# the module then loads the DLLs of NVIDIA's pip packages, site-packages/nvidia/<name>/bin.
+# A wheel for PyPI (JUZHEN_NVIDIA_PACKAGES, JUZHEN_ROCM_PACKAGES) records no folder of
+# the build machine: the module then loads the DLLs of the vendor's pip packages,
+# site-packages/nvidia/<name>/bin or site-packages/_rocm_sdk_*/bin.
 set(JUZHEN_DLL_DIRS "")
 set(_nvidia_packages "False")
+set(_rocm_packages "False")
 if(WIN32 AND NVIDIA_CUDA AND JUZHEN_NVIDIA_PACKAGES)
     set(_nvidia_packages "True")
 elseif(WIN32 AND NVIDIA_CUDA)
     list(APPEND JUZHEN_DLL_DIRS "${CUDAToolkit_BIN_DIR}")
+elseif(WIN32 AND ROCM_HIP AND JUZHEN_ROCM_PACKAGES)
+    set(_rocm_packages "True")
 elseif(WIN32 AND ROCM_HIP)
     if(DEFINED ENV{HIP_PATH})
         file(TO_CMAKE_PATH "$ENV{HIP_PATH}/bin" _rocm_bin)
@@ -83,7 +93,8 @@ endforeach()
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/_build_config.py"
     "# Written by python/CMakeLists.txt when the module was built.\n"
     "backend_dll_dirs = [\n${_dll_dirs}]\n"
-    "nvidia_packages = ${_nvidia_packages}\n")
+    "nvidia_packages = ${_nvidia_packages}\n"
+    "rocm_packages = ${_rocm_packages}\n")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/_build_config.py" DESTINATION juzhen)
 
 # Metal: the compiled shaders go next to the module, where mpsInit() looks

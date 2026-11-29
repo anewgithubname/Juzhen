@@ -38,27 +38,44 @@ import numpy as np
 if os.name == "nt":
     # Windows does not search PATH for an extension's DLLs: add the GPU
     # runtime's folder recorded at build time (OpenBLAS sits next to _core).
-    # A wheel from PyPI finds the CUDA libraries in NVIDIA's pip packages
-    # instead, or failing that in a CUDA toolkit (CUDA_PATH).
+    # A wheel from PyPI finds the GPU libraries in the vendor's pip packages
+    # instead: NVIDIA's nvidia-*-cu12 (or failing that a CUDA toolkit,
+    # CUDA_PATH), AMD's rocm-sdk-* (the HIP SDK installer will not do: its
+    # hipBLAS DLL has another name than the one of the pip packages).
     from . import _build_config
 
     _dirs = list(_build_config.backend_dll_dirs)
+    _site = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _packages, _toolkit = [], None
     if getattr(_build_config, "nvidia_packages", False):
-        _nvidia = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "nvidia")
-        _dirs += [os.path.join(_nvidia, _name, "bin")
-                  for _name in ("cuda_runtime", "cublas", "curand", "cudnn", "cuda_nvrtc")]
-        _dirs = [_dir for _dir in _dirs if os.path.isdir(_dir)]
-        if _dirs:
-            # cuDNN loads its parts by name when a convolution first runs, and
-            # that search goes through PATH, not the folders added below.
-            os.environ["PATH"] = os.pathsep.join(_dirs + [os.environ.get("PATH", "")])
-        elif os.environ.get("CUDA_PATH"):
-            _dirs.append(os.path.join(os.environ["CUDA_PATH"], "bin"))
+        _packages = [os.path.join(_site, "nvidia", _name, "bin")
+                     for _name in ("cuda_runtime", "cublas", "curand", "cudnn", "cuda_nvrtc")]
+        _toolkit = "CUDA_PATH"
+    elif getattr(_build_config, "rocm_packages", False):
+        _packages = [os.path.join(_site, _name, "bin") for _name in ("_rocm_sdk_core", "_rocm_sdk_libraries_custom")]
+    _packages = [_dir for _dir in _packages if os.path.isdir(_dir)]
+    if _packages:
+        # Some of these libraries load their parts by name when first used
+        # (cuDNN at the first convolution, HIP its kernel compiler), and that
+        # search goes through PATH, not the folders added below.
+        _dirs += _packages
+        os.environ["PATH"] = os.pathsep.join(_packages + [os.environ.get("PATH", "")])
+    elif _toolkit and os.environ.get(_toolkit):
+        _dirs.append(os.path.join(os.environ[_toolkit], "bin"))
     for _dir in _dirs:
         if os.path.isdir(_dir):
             os.add_dll_directory(_dir)
 
-from . import _core
+try:
+    from . import _core
+except ImportError as _error:
+    if os.name == "nt" and getattr(_build_config, "rocm_packages", False):
+        raise ImportError(
+            f"{_error}\n\nThis is the ROCm build of Juzhen (pyjuzhen-rocm7): it needs AMD's ROCm 7 libraries "
+            "in this Python environment, and did not find them. Install them as AMD describes for PyTorch on "
+            "Windows: the pip packages rocm-sdk-core and rocm-sdk-libraries-custom (7.2) from repo.radeon.com. "
+            "AMD's HIP SDK installer is not enough. Without an AMD card, install pyjuzhen instead.") from None
+    raise
 from . import _compile
 from ._compile import CompileError, compile  # noqa: A004 - jz.compile, as torch.compile
 

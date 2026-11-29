@@ -13,7 +13,7 @@ option(NVIDIA_CUDA "Build with NVIDIA CUDA backend" ON)
 option(ROCM_HIP "Build with AMD ROCm/HIP backend (scaffold)" OFF)
 option(APPLE_SILICON "Build with Apple Silicon backend" OFF)
 option(BLAS_FREE "Build without an external BLAS; CPU gemm/gemv use the handwritten kernels in cpp/cpulinalg.hpp" OFF)
-set(ROCM_OFFLOAD_ARCH "" CACHE STRING "ROCm offload architecture, e.g. gfx1151")
+set(ROCM_OFFLOAD_ARCH "" CACHE STRING "ROCm offload architecture, e.g. gfx1151; several with commas, gfx1100,gfx1151")
 # Build the Python module in python/ instead of the tests and examples.
 option(JUZHEN_PYTHON "Build the Python module instead of the tests and examples" OFF)
 set(JUZHEN_BLAS_LIBRARY "" CACHE FILEPATH "Linux and macOS: link this BLAS library instead of the one CMake finds")
