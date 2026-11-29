@@ -9,7 +9,7 @@
 - 六种配置的包都有了。四种是已经发布的 0.1.1（`pyjuzhen` 的三个系统、`pyjuzhen-cu12` 的 Linux）；两种是这次新做的，手工编译并在真机上测过：`pyjuzhen-cu12` 的 Windows 版，和新项目 `pyjuzhen-rocm7`（Windows，AMD 显卡）。新的两种还没有经过 CI，也没有发布。
 - 正确性：七种配置上，16 种基础运算的结果和 PyTorch 一致（相对差不超过 1e-6），四个经典算法和 numpy（float64）一致（不超过 3e-6），三个网络（两个 MLP、一个卷积网络）从同样的权重出发、喂同样的批次，第一步的 loss 和 PyTorch 相同到舍入误差，之后的曲线贴在一起。Python 测试在每种配置上都通过。
 - 性能：GPU 上和 PyTorch 相当或更快（RTX 4090 上七个程序快 1.2 到 3.6 倍）；CPU 上矩阵乘法相当，逐元素运算在中等大小（1024 × 1024）比 PyTorch 慢 2 到 8 倍，因为 Juzhen 的逐元素运算是单线程的。个别运算差得更多，列在第 6 节。
-- 查出并修掉两个问题。一是 Metal 上“内维很长、结果很小”的矩阵乘法和求和（`X.T @ X`，样本多、特征少）比 CPU 慢 10 到 100 倍，k-means 因此比 PyTorch 慢 11 倍，修完后是 PyTorch 的 0.87 倍。二是 OpenBLAS 默认每个逻辑 CPU 开一个线程，超线程的机器上小矩阵反而慢；改成每个物理核一个（PyTorch 也是这样）后，Linux 上小网络每步快 1.4 到 1.7 倍。
+- 查出并修掉三个问题。一是 Metal 上“内维很长、结果很小”的矩阵乘法和求和（`X.T @ X`，样本多、特征少）比 CPU 慢 10 到 100 倍，k-means 因此比 PyTorch 慢 11 倍，修完后是 PyTorch 的 0.87 倍。二是 OpenBLAS 默认每个逻辑 CPU 开一个线程，超线程的机器上小矩阵反而慢；改成每个物理核一个（PyTorch 也是这样）后，Linux 上小网络每步快 1.4 到 1.7 倍。三是 `jz.topk`：GPU 上只取一两行时很慢（语言模型抽样时的一行 4096 个分数取前 40：RTX 4060 上 3.5 毫秒，ROCm 上 18 毫秒），CPU 和 Metal 上行多、k 大时也慢；改完后分别是 0.05、0.23 毫秒；一行时各后端快 6 到 80 倍。
 - 每个 C++ demo 都有了 Python 版本（新写 16 个，含 TinyStories），加上原有的 8 个，在各配置上都能跑（第 7 节）。
 - TinyStories：Python 和 C++ 算出的数逐位相同，速度差 1% 以内（第 8 节）。
 
@@ -21,10 +21,10 @@
 | Linux CPU | `pyjuzhen` 0.1.1 | PyPI | Ryzen 7 5800X3D | CI 通过 |
 | macOS CPU + Metal | `pyjuzhen` 0.1.1 | PyPI | M2 | 523 通过（发布时） |
 | Linux CUDA | `pyjuzhen-cu12` 0.1.1 | PyPI | RTX 4090 | 524 通过（发布时） |
-| Windows CUDA | `pyjuzhen-cu12` 0.1.1，Windows 版 | 这次手工编译 | RTX 4060 笔记本 | 536 通过，5 跳过 |
-| Windows ROCm | `pyjuzhen-rocm7` 0.1.1 | 这次手工编译 | Radeon 8060S（本机） | 537 通过，4 跳过 |
+| Windows CUDA | `pyjuzhen-cu12` 0.1.1，Windows 版 | 这次手工编译 | RTX 4060 笔记本 | 552 通过，5 跳过 |
+| Windows ROCm | `pyjuzhen-rocm7` 0.1.1 | 这次手工编译 | Radeon 8060S（本机） | 553 通过，4 跳过 |
 
-（新包的测试数比发布时多，是因为这个分支加了测试。跳过的是：MNIST 数据不在包里；卷积只在 GPU 上的构建里 CPU 的卷积测试；“把 GPU 藏起来”的测试在 Windows 的 CUDA 上做不了。分支的最终代码另外在 Linux（CPU，从源码编译，278 通过）和 M2（Metal，从源码编译，535 通过，另有一个因为那份源码副本里缺 MNIST 的测试文件而失败）上跑过。）
+（新包的测试数比发布时多，是因为这个分支加了测试。跳过的是：MNIST 数据不在包里；卷积只在 GPU 上的构建里 CPU 的卷积测试；“把 GPU 藏起来”的测试在 Windows 的 CUDA 上做不了。分支的最终代码另外在 Linux（CPU，从源码编译，286 通过）和 M2（Metal，从源码编译，551 通过，另有一个因为那份源码副本里缺 MNIST 的测试文件而失败）上跑过。）
 
 两个新包的文件放在工作树的 `wheelhouse-local/`（没有进 git）：`pyjuzhen_cu12-0.1.1-cp313-cp313-win_amd64.whl`（13.9 MB，sm_61 到 sm_90）和 `pyjuzhen_rocm7-0.1.1-cp312-cp312-win_amd64.whl`（13.6 MB，七个 GPU 系列）。
 
@@ -143,6 +143,24 @@ Linux 的 CPU 上小网络明显慢（MLP 回归每步 1.5 毫秒，macOS 上 0.
 
 MLP 回归（tanh）在 Linux 上 8 个线程以下都是 0.85 毫秒左右（默认 16 个时 1.5），仍比 macOS 慢 3 倍：剩下的是 glibc 的 `tanh` 逐个调用，和上表里的 `exp` 是同一类问题。
 
+### 修掉的第三项：`topk`
+
+TinyStories 的例子最初用 `scores[-1].topk(40)` 抽样，生成因此慢了 40%（第 8 节）。原因有两层：
+
+- GPU 上每一行是一个线程，把这一行从头到尾扫 k 遍。行很多时（k 近邻一次 2000 行）这样正合适，只有一两行时就是一个线程在串行地干活。
+- CPU 上（Metal 的选择也在主机上做）同样是扫 k 遍，用时和 k 成正比；而且这段循环只在 gcc 下被向量化，M2 上每个数每遍要 4 纳秒。
+
+改法：CPU 上换成只扫一遍，手里一直留着按顺序排好的前 k 名，绝大多数数和第 k 名比一次就被放过，每个数约 1 纳秒，和 k 基本无关（k 大于 64 时改用 `nth_element`）。并列时仍然是位置靠前的在前，NaN 仍然跳过，不足 k 个时仍然补 NaN 和位置 -1，所以结果的约定和原来一样；新增的测试专门核对这三条。`topk` 的位置本来就是读回主机的 numpy 数组，调用它本来就要等 GPU，所以 CUDA 和 ROCm 上不超过四百万个数的选择现在直接拿到主机上做，更大的才留在设备上；Metal 全部走主机。
+
+| 取前 k（毫秒，改之前 → 之后） | CUDA（RTX 4060） | ROCm | Metal | Linux CPU |
+|---|---|---|---|---|
+| 1 × 4096，k = 40（抽样） | 3.47 → 0.05 | 18.3 → 0.23 | 1.05 → 0.18 | 0.16 → 0.015 |
+| 64 × 4096，k = 40 | 5.5 → 0.76 | 23.1 → 1.4 | 42.7 → 0.78 | |
+| 256 × 4096，k = 40 | 19.8 → 2.9 | 24.8 → 3.8 | 168 → 2.5 | 21.4 → 3.4 |
+| 2000 × 6000，k = 7（k 近邻） | 13.9 → 19.8（仍在设备上，是波动） | 26.5 → 25.4（同） | 349 → 15 | 40.8 → 9.9 |
+
+中间走过两步弯路，记在这里免得重走：先是把 CPU 的算法整个换成 `nth_element`，结果 k 小的时候比原来慢一倍（k 近邻 41 → 78 毫秒）；再按 k 分两种算法，Linux 上好了，M2 上小 k 仍是 349 毫秒。最后才是上面的单遍做法。
+
 ## 7. 每个 demo 的 Python 版本
 
 `examples/` 里的 C++ demo 原先有 8 个有 Python 版本，这次补了 15 个，每个 demo 都有了（两个网页版 demo 的计算就是 `demo_mnist.py` 和 `transformer_charlm.py`；TinyStories 语言模型见第 8 节）。新脚本都接受 `--device cpu|gpu` 和 `--steps`，默认很短（CPU 上一分钟左右），最后打印一行 `[done]`，开头几行写着 C++ demo 完整规模的命令。没有的数据第一次运行时自动下载（text8、CIFAR-10、TinyStories 的验证集，带大小检查），放在 `datasets/`。
@@ -208,7 +226,7 @@ Python 比同一个网络的 C++ 慢 1%，比 C++ demo 快 8%（词元层不用�
 
 1. `nn.Transformer` 是按固定的 batch 大小建的：生成要另建一个 batch 为 1 的网络，验证集必须正好 64 个窗口。
 2. 序列必须正好 `seq_len` 个词元：短的提示要补到 256，每生成一个词元重算整个窗口（C++ 也一样）。
-3. GPU 上的 `jz.topk` 慢：4096 个数里取前 40 要 1.8 毫秒（主机上 numpy 0.01 毫秒）。它看起来是抽样时最自然的写法，例子最初这样写，生成慢了 40%。
+3. GPU 上的 `jz.topk` 慢：4096 个数里取前 40 要 1.8 毫秒（主机上 numpy 0.01 毫秒）。它看起来是抽样时最自然的写法，例子最初这样写，生成慢了 40%。（这一条已经修了，见第 6 节。）
 4. 没有抽样函数（`jz.multinomial` 之类）。
 5. 不能用 Python 写一个层，所以 demo 的第一层（查表加偏置）只能写成 one-hot 进 `nn.Linear`。
 6. 不能冻结某个参数；参数的名字是位置（`layer2.Wq`），插一层后面全改名；存取权重要经过主机（113 MB 要 25 到 105 毫秒）。
@@ -223,8 +241,8 @@ Python 比同一个网络的 C++ 慢 1%，比 C++ demo 快 8%（词元层不用�
 - `python/tools/cudnn_import_lib.py`、`python/tools/rocm_variant.py`（新）；`python/tools/cuda_variant.py`。
 - `.github/workflows/wheels.yml`：`cuda-windows`、`rocm-windows`。
 - `cpp/mpsmatrix.cpp`：Metal 上长内维的乘积和求和。
-- `python/src/core.cu`、`python/juzhen/__init__.py`：OpenBLAS 每个物理核一个线程。
-- `python/benchmarks/learning_vs_torch.py`（新）；`python/benchmarks/tinystories_vs_cpp.py`、`tinystories_cpp_probe.py`、`tinystories_vs_cpp.md`（新）；`python/tests/test_matrix.py` 多两个测试。
+- `python/src/core.cu`、`python/juzhen/__init__.py`：OpenBLAS 每个物理核一个线程；`topk` 的选择算法和在哪里做。
+- `python/benchmarks/learning_vs_torch.py`（新）；`python/benchmarks/tinystories_vs_cpp.py`、`tinystories_cpp_probe.py`、`tinystories_vs_cpp.md`（新）；`python/tests/test_matrix.py` 多三个测试，`topk` 的测试加了形状。
 - `python/examples/`：16 个新脚本（含 `tinystories.py`）、`_data.py`、`_cifar_unet.py`；四个 MNIST 例子找数据的方式。`scripts/tinystories_prepare.py` 的数据目录改成从 `TS_DATA` 读。
 - `python/README.md`：安装说明、例子的表。
 
@@ -233,9 +251,9 @@ Python 比同一个网络的 C++ 慢 1%，比 C++ demo 快 8%（词元层不用�
 1. **推送、合并、发布都没有做。** 新的两个 CI 任务要推送后才能第一次运行。发布下一个版本（0.1.2）之前还要：在 PyPI 上登记 `pyjuzhen-rocm7` 的可信发布（如果要上传它），给工作流加上它的上传任务，改版本号。
 2. **CPU 上的多线程和 `exp` / `tanh`**（第 6 节的表）：要不要做，是设计上的取舍。
 3. **ROCm 包只在 gfx1151 上跑过**；别的六个系列只是编译进去了。
-4. **接口上缺的东西**（第 7、8 节的两个清单）一样都没有补：往矩阵里写回若干行、多个网络共用一个优化器、不固定 batch 大小的 Transformer、GPU 上快的 `topk` 和抽样函数，是其中最碍事的四个。
+4. **接口上缺的东西**（第 7、8 节的两个清单）除了 `topk` 的速度都没有补：往矩阵里写回若干行、多个网络共用一个优化器、不固定 batch 大小的 Transformer、抽样函数，是其中最碍事的四个。
 5. **C++ 的 TinyStories demo 换成词元层**会快 9%、省 1.2 GB 显存，没有动 C++ 的 demo。
-6. 两个修复（Metal 的长内维、OpenBLAS 的线程数）都是库的行为变化，已发布的 0.1.1 里没有；测试都过了，但要不要随下一个版本发出去由你定。
+6. 三个修复（Metal 的长内维、OpenBLAS 的线程数、`topk`）都是库的行为变化，已发布的 0.1.1 里没有；测试都过了，但要不要随下一个版本发出去由你定。
 
 ## 附录 A：和 PyTorch 的对比，全部数字
 
