@@ -802,25 +802,32 @@ std::tuple<Matrix<D>, Matrix<D>> topk_axis(const Matrix<D> &m, int k, int axis, 
         throw std::invalid_argument("k must be between 1 and " + std::to_string(n) + ", got " +
                                     std::to_string(k));
     if constexpr (std::is_same_v<D, float>) {
-        // On the CPU: a group's numbers with their positions, the k best moved to the front and put
-        // in order. The time is linear in the size of the group, whatever k is.
-        return values_and_positions(reduce([=](float *v, float *out, int len, int) {
+        // On the CPU, for a larger k: a group's numbers with their positions, the k best moved to the
+        // front and put in order. The time is linear in the size of the group whatever k is (the 40
+        // largest of each of 256 rows of 4096: 9 ms, against 21 ms for the k passes below), but a
+        // pass is so cheap that the passes win for a small k (the 7 nearest of 6000: 3.5 ns a number
+        // against 6.5), hence the limit.
+        if (k >= 16) {
             std::vector<std::pair<float, int>> numbers;
-            numbers.reserve(len);
-            for (int j = 0; j < len; ++j)
-                if (v[j] == v[j]) numbers.emplace_back(v[j], j);
-            const auto better = [largest](const std::pair<float, int> &a, const std::pair<float, int> &b) {
-                return a.first != b.first ? (largest ? a.first > b.first : a.first < b.first) : a.second < b.second;
-            };
-            const int found = std::min(k, (int)numbers.size());
-            if (found < (int)numbers.size())
-                std::nth_element(numbers.begin(), numbers.begin() + found, numbers.end(), better);
-            std::sort(numbers.begin(), numbers.begin() + found, better);
-            for (int i = 0; i < k; ++i) {
-                out[i] = i < found ? numbers[i].first : NAN;
-                out[k + i] = i < found ? (float)numbers[i].second : -1.0f;
-            }
-        }, m, axis, 2 * k), k, axis);
+            numbers.reserve(n);
+            return values_and_positions(reduce([&numbers, k, largest](float *v, float *out, int len, int) {
+                numbers.clear();
+                for (int j = 0; j < len; ++j)
+                    if (v[j] == v[j]) numbers.emplace_back(v[j], j);
+                const auto better = [largest](const std::pair<float, int> &a, const std::pair<float, int> &b) {
+                    return a.first != b.first ? (largest ? a.first > b.first : a.first < b.first)
+                                              : a.second < b.second;
+                };
+                const int found = std::min(k, (int)numbers.size());
+                if (found < (int)numbers.size())
+                    std::nth_element(numbers.begin(), numbers.begin() + found, numbers.end(), better);
+                std::sort(numbers.begin(), numbers.begin() + found, better);
+                for (int i = 0; i < k; ++i) {
+                    out[i] = i < found ? numbers[i].first : NAN;
+                    out[k + i] = i < found ? (float)numbers[i].second : -1.0f;
+                }
+            }, m, axis, 2 * k), k, axis);
+        }
     } else {
         // On a GPU each group is one thread that goes through its numbers k times. That is right for
         // the 2000 rows of a nearest-neighbour search and slow for a few rows: the 40 largest of one
@@ -837,28 +844,28 @@ std::tuple<Matrix<D>, Matrix<D>> topk_axis(const Matrix<D> &m, int k, int axis, 
             auto [values, positions] = topk_axis(host(m), k, axis, largest);
             return {to_device<D>(std::move(values)), to_device<D>(std::move(positions))};
         }
-        // the selection overwrites what it has taken, so it runs on a copy; with
-        // the sign flipped, the smallest values are the largest
-        const float sign = largest ? 1.0f : -1.0f;
-        Matrix<D> work = m * sign;
-        // each group gets 2k results: the values, then the positions
-        return values_and_positions(reduce([=] __GPU_CPU__(float *v, float *out, int len, int) {
-            for (int i = 0; i < k; ++i) {
-                int best = -1;
-                float best_value = 0;  // kept in a register, not reread from v
-                for (int j = 0; j < len; ++j) {
-                    const float x = v[j];
-                    if (x == x && (best < 0 || x > best_value)) {
-                        best = j;
-                        best_value = x;
-                    }
-                }
-                out[i] = best < 0 ? NAN : sign * best_value;
-                out[k + i] = (float)best;
-                if (best >= 0) v[best] = NAN;
-            }
-        }, work, axis, 2 * k), k, axis);
     }
+    // k passes over each group, on the device or (a small k) on the CPU. The selection overwrites
+    // what it has taken, so it runs on a copy; with the sign flipped, the smallest values are the largest
+    const float sign = largest ? 1.0f : -1.0f;
+    Matrix<D> work = m * sign;
+    // each group gets 2k results: the values, then the positions
+    return values_and_positions(reduce([=] __GPU_CPU__(float *v, float *out, int len, int) {
+        for (int i = 0; i < k; ++i) {
+            int best = -1;
+            float best_value = 0;  // kept in a register, not reread from v
+            for (int j = 0; j < len; ++j) {
+                const float x = v[j];
+                if (x == x && (best < 0 || x > best_value)) {
+                    best = j;
+                    best_value = x;
+                }
+            }
+            out[i] = best < 0 ? NAN : sign * best_value;
+            out[k + i] = (float)best;
+            if (best >= 0) v[best] = NAN;
+        }
+    }, work, axis, 2 * k), k, axis);
 }
 
 // m arranged so that the groups of an axis are its columns (no copy)

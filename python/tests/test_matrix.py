@@ -213,19 +213,19 @@ class TestFunctions:
         # equal numbers in the order of their positions, NaN left out, and a group with fewer than k
         # numbers filled up with NaN and position -1: on the host and (the wide matrix) on the device
         rng = np.random.default_rng(5)
-        for shape in ((7, 12), (300, 3400)):
+        for shape in ((7, 30), (300, 3400)):
             a = rng.integers(0, 4, shape).astype(np.float32)        # many ties
             a[rng.random(shape) < 0.3] = np.nan
             a[0, 3:] = np.nan                                       # three numbers in the first row
             a[1] = np.nan                                           # none in the second
-            k = 5
-            values, positions = jz.topk(jz.array(a, device=device), k, largest=largest)
             key = np.where(np.isnan(a), np.inf, -a if largest else a)
-            order = np.argsort(key, axis=1, kind="stable")[:, :k]
-            expected = np.take_along_axis(a, order, 1)
-            missing = np.isnan(expected)
-            assert positions.tolist() == np.where(missing, -1, order).tolist()
-            np.testing.assert_array_equal(values.numpy(), expected)
+            for k in (5, 20):                                       # the CPU selects differently from k = 16
+                values, positions = jz.topk(jz.array(a, device=device), k, largest=largest)
+                order = np.argsort(key, axis=1, kind="stable")[:, :k]
+                expected = np.take_along_axis(a, order, 1)
+                missing = np.isnan(expected)
+                assert positions.tolist() == np.where(missing, -1, order).tolist()
+                np.testing.assert_array_equal(values.numpy(), expected)
 
     def test_softmax_logsumexp(self, device, rng):
         a, A = pair(rng, device, (4, 6))
