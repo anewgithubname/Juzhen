@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <string>
+#include <vector>
 #include "operators.hpp"
 #include "mpsmatrix.hpp"
 #include "matrix.hpp"
@@ -120,6 +122,21 @@ Matrix<float> Matrix<MPSfloat>::to_host() const
     return M;
 }
 
+// A product whose inner dimension is long and whose result is small, the
+// shape of X.T @ X for many samples of few features. MPS takes time in
+// proportion to the inner dimension there: 58 ms for (16 x 100000) @
+// (100000 x 32) on an M2 where the CPU needs 0.9 ms, and 2.5 ms against
+// 0.006 ms for the sums of 16 rows of 20000 numbers. Such products and sums
+// go to the BLAS on the host instead: a Metal buffer is memory the CPU can
+// read and write once the pending GPU work has finished. The matrix-vector
+// kernel is slow in one direction only, when it reads the buffer down its
+// columns (transposed); the other direction stays on the GPU, where it is
+// fast and does not have to wait for the pending work (X.T @ r in a
+// regression on data from numpy).
+static bool long_inner(size_t inner, size_t rows, size_t cols) {
+    return rows > 0 && cols > 0 && inner >= 4096 && inner >= 32 * std::max(rows, cols);
+}
+
 Matrix<MPSfloat> Matrix<MPSfloat>::dot(const Matrix<MPSfloat>& B) const
 {
     STATIC_TIC;
@@ -129,6 +146,18 @@ Matrix<MPSfloat> Matrix<MPSfloat>::dot(const Matrix<MPSfloat>& B) const
         throw std::invalid_argument("Matrix dimensions are not compatible");
     }
     Matrix<MPSfloat> C("dot", num_row(), B.num_col());
+    if (long_inner(num_col(), num_row(), B.num_col()) && (B.num_col() > 1 || transpose)) {
+        mpsSynchronize();
+        float* c = (float*) C.elements.get();
+        std::fill(c, c + C.numrow * C.numcol, 0.0f);
+        // A buffer holds its matrix row by row, which is the transpose
+        // held column by column, as the BLAS wants it: C^T = B^T A^T.
+        gemm(B.transpose ? CblasTrans : CblasNoTrans, transpose ? CblasTrans : CblasNoTrans,
+             (int) B.num_col(), (int) num_row(), (int) num_col(), 1.0f,
+             (float*) B.elements.get(), (int) B.numcol, (float*) elements.get(), (int) numcol,
+             1.0f, c, (int) B.num_col());
+        return C;
+    }
     // One column on the right: the matrix-vector kernel, which is several
     // times faster than the general product (1 ms against 7 to 11 ms for a
     // 4096 x 4096 matrix on an M2). The column is n numbers in a row in
@@ -478,11 +507,21 @@ Matrix<MPSfloat> sum(const Matrix<MPSfloat>& M, int dim){
         transM = !transM;
     }
 
-    Matrix<MPSfloat> sumM("sumM", transM ? M.numcol : M.numrow, 1, 0);
-    Matrix<MPSfloat> ones = Matrix<MPSfloat>::ones(transM ? M.numrow : M.numcol, 1);
-
-    mpsGemv((float*) M.elements.get(), (float*) ones.elements.get(), 
-            (float*) sumM.elements.get(), M.numrow, M.numcol, transM);
+    const size_t groups = transM ? M.numcol : M.numrow, length = transM ? M.numrow : M.numcol;
+    Matrix<MPSfloat> sumM("sumM", groups, 1, 0);
+    if (transM && long_inner(length, groups, 1)) {
+        // a few long sums down the columns of the buffer: on the host, see long_inner()
+        mpsSynchronize();
+        std::vector<float> ones(length, 1.0f);
+        float* y = (float*) sumM.elements.get();
+        std::fill(y, y + groups, 0.0f);
+        gemv(transM ? CblasNoTrans : CblasTrans, (int) M.numcol, (int) M.numrow, 1.0f,
+             (float*) M.elements.get(), (int) M.numcol, ones.data(), 1, 1.0f, y, 1);
+    } else {
+        Matrix<MPSfloat> ones = Matrix<MPSfloat>::ones(length, 1);
+        mpsGemv((float*) M.elements.get(), (float*) ones.elements.get(),
+                (float*) sumM.elements.get(), M.numrow, M.numcol, transM);
+    }
 
     if (dim == 0)
     {

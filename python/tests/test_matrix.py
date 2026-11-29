@@ -410,6 +410,29 @@ def plain(a, device):
 class TestStorageOrders:
     """A matrix from numpy is stored row by row, one made by juzhen column by column; every pairing must agree."""
 
+    @pytest.mark.parametrize("rows, inner, cols", [(3, 9000, 5), (1, 5000, 1), (7, 4096, 1), (1, 4096, 6),
+                                                   (130, 4200, 2), (16, 20000, 32)])
+    def test_products_with_a_long_inner_dimension(self, device, rng, rows, inner, cols):
+        # many samples of few features: X.T @ X, X.T @ r. On Metal these leave the GPU for the BLAS of
+        # the host (cpp/mpsmatrix.cpp, long_inner), reading each buffer in the storage it has
+        a = rng.standard_normal((inner, rows)).astype(np.float32)
+        b = rng.standard_normal((inner, cols)).astype(np.float32)
+        expected = (a.T.astype(np.float64) @ b.astype(np.float64)).astype(np.float32)
+        tall = {"from numpy": lambda x: jz.array(x, device=device), "plain": lambda x: plain(x, device)}
+        for name_a, make_a in tall.items():
+            for name_b, make_b in tall.items():
+                A, B = make_a(a), make_b(b)
+                wide = make_a(np.ascontiguousarray(a.T))          # rows x inner from the start
+                for C in (A.T @ B, wide @ B, (B.T @ A).T, (B.T @ wide.T).T):
+                    assert C.shape == (rows, cols), (name_a, name_b)
+                    np.testing.assert_allclose(C.numpy(), expected, rtol=2e-4, atol=2e-3, err_msg=f"{name_a}, {name_b}")
+        # the result can be used on the device straight away, and the operands are unchanged
+        A, B = jz.array(a, device=device), jz.array(b, device=device)
+        C = A.T @ B
+        np.testing.assert_allclose((C + C).numpy(), 2 * expected, rtol=2e-4, atol=4e-3)
+        close(A, a)
+        close(B, b)
+
     @pytest.mark.parametrize("shape", [(1, 1), (1, 9), (7, 1), (37, 53), (70, 70)])
     def test_elementwise_in_every_pairing(self, device, rng, shape):
         a = rng.standard_normal(shape).astype(np.float32)
