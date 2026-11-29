@@ -6,7 +6,7 @@
 
 ## 1. 结论
 
-- 六种配置的包都有了。四种是已经发布的 0.1.1（`pyjuzhen` 的三个系统、`pyjuzhen-cu12` 的 Linux）；两种是这次新做的，手工编译并在真机上测过：`pyjuzhen-cu12` 的 Windows 版，和新项目 `pyjuzhen-rocm7`（Windows，AMD 显卡）。新的两种还没有经过 CI，也没有发布。
+- 六种配置的包都有了。四种是已经发布的 0.1.1（`pyjuzhen` 的三个系统、`pyjuzhen-cu12` 的 Linux）；两种是这次新做的，手工编译并在真机上测过：`pyjuzhen-cu12` 的 Windows 版，和新项目 `pyjuzhen-rocm7`（Windows，AMD 显卡）。之后 CI 也把这两种做了出来，CI 的产物在同样的两台机器上测试通过（见第 5 节）；都还没有发布。
 - 正确性：七种配置上，16 种基础运算的结果和 PyTorch 一致（相对差不超过 1e-6），四个经典算法和 numpy（float64）一致（不超过 3e-6），三个网络（两个 MLP、一个卷积网络）从同样的权重出发、喂同样的批次，第一步的 loss 和 PyTorch 相同到舍入误差，之后的曲线贴在一起。Python 测试在每种配置上都通过。
 - 性能：GPU 上和 PyTorch 相当或更快（RTX 4090 上七个程序快 1.2 到 3.6 倍）；CPU 上矩阵乘法相当，逐元素运算在中等大小（1024 × 1024）比 PyTorch 慢 2 到 8 倍，因为 Juzhen 的逐元素运算是单线程的。个别运算差得更多，列在第 6 节。
 - 查出并修掉三个问题。一是 Metal 上“内维很长、结果很小”的矩阵乘法和求和（`X.T @ X`，样本多、特征少）比 CPU 慢 10 到 100 倍，k-means 因此比 PyTorch 慢 11 倍，修完后是 PyTorch 的 0.87 倍。二是 OpenBLAS 默认每个逻辑 CPU 开一个线程，超线程的机器上小矩阵反而慢；改成每个物理核一个（PyTorch 也是这样）后，Linux 上小网络每步快 1.4 到 1.7 倍。三是 `jz.topk`：GPU 上只取一两行时很慢（语言模型抽样时的一行 4096 个分数取前 40：RTX 4060 上 3.5 毫秒，ROCm 上 18 毫秒），CPU 和 Metal 上行多、k 大时也慢；改完后分别是 0.05、0.23 毫秒；一行时各后端快 6 到 80 倍。
@@ -67,12 +67,17 @@ AMD 把 Windows 的 ROCm 发成了 pip 包，它自己的 PyTorch 就建在上�
 
 ## 5. CI
 
-`.github/workflows/wheels.yml` 多了两个任务，**都还没有运行过**（没有推送就跑不了），是照手工编译的步骤写的：
+`.github/workflows/wheels.yml` 多了两个任务，是照手工编译的步骤写的：
 
 - `cuda-windows`：用 NVIDIA 的网络安装程序装 CUDA 12.9 的编译器和头文件，cuDNN 用 pip 包加上面的脚本，Ninja + MSVC。产物和 Linux 的 CUDA 包一起上传到 `pyjuzhen-cu12`（`publish-cuda` 现在也等它）。
-- `rocm-windows`：把 AMD 的 pip 包装进 `C:\r` 当工具链，编译 Python 3.11 到 3.13（AMD 自己的 PyTorch 只有 3.12；每个版本要为七个系列编译内核，CI 的机器只有 4 核，估计每个版本十几分钟）。产物只保留，不上传：PyPI 上没有这个项目，可信发布也没有登记。CI 上不测试：测试环境里得再装一遍 AMD 的库（1.2 GB），而且没有这些库模块加载不了。
+- `rocm-windows`：把 AMD 的 pip 包装进 `C:\r` 当工具链，编译 Python 3.11 到 3.13（AMD 自己的 PyTorch 只有 3.12；每个版本要为七个系列编译内核）。产物只保留，不上传：PyPI 上没有这个项目，可信发布也没有登记。CI 上不测试：测试环境里得再装一遍 AMD 的库（1.2 GB），而且没有这些库模块加载不了。
 
-第一次运行很可能要改一两处（安装程序的组件名、路径之类）。
+两个任务都在 `windows-2022` 上跑，不是 `windows-latest`。分支推送后第一次运行两个都失败了，原因相同：`windows-latest` 现在装的是 Visual Studio 2026，CUDA 12.9 的 `host_config.h` 只接受 2017 到 2022，AMD 的 clang 22 的 HIP 头文件和它的 `<cmath>` 冲突（`isgreater` 一类的函数）。`windows-2022` 上是 Visual Studio 2022，和手工编译时一样。GitHub 停用 `windows-2022` 之前要另想办法（更新的 CUDA、AMD 更新的编译器，或者在新镜像上选旧的工具集）。
+
+改过之后的运行全部通过：`rocm-windows` 约 8 分钟（三个 Python 版本），`cuda-windows` 约 28 分钟（七个 Python 版本）。CI 的机器没有显卡，所以把 CI 的产物拿回真机上测了：
+
+- CI 的 `pyjuzhen_rocm7` Python 3.12 版，Radeon 8060S：553 个通过，4 个跳过。3.11 和 3.13 的没有测。
+- CI 的 `pyjuzhen_cu12` Windows Python 3.13 版，RTX 4060，全新环境加 PyPI 上 NVIDIA 的包：552 个通过，5 个跳过。其余六个 Python 版本没有在显卡上测。
 
 ## 6. 正确性和性能：和 PyTorch、numpy 比
 
@@ -248,7 +253,7 @@ Python 比同一个网络的 C++ 慢 1%，比 C++ demo 快 8%（词元层不用�
 
 ## 10. 没有做的，和要你定的
 
-1. **推送、合并、发布都没有做。** 新的两个 CI 任务要推送后才能第一次运行。发布下一个版本（0.1.2）之前还要：在 PyPI 上登记 `pyjuzhen-rocm7` 的可信发布（如果要上传它），给工作流加上它的上传任务，改版本号。
+1. **合并、发布都没有做。** 分支已推送（PR #39），新的两个 CI 任务已经跑通。发布下一个版本（0.1.2）之前还要：在 PyPI 上登记 `pyjuzhen-rocm7` 的可信发布（如果要上传它），给工作流加上它的上传任务，改版本号。
 2. **CPU 上的多线程和 `exp` / `tanh`**（第 6 节的表）：要不要做，是设计上的取舍。
 3. **ROCm 包只在 gfx1151 上跑过**；别的六个系列只是编译进去了。
 4. **接口上缺的东西**（第 7、8 节的两个清单）除了 `topk` 的速度都没有补：往矩阵里写回若干行、多个网络共用一个优化器、不固定 batch 大小的 Transformer、抽样函数，是其中最碍事的四个。
