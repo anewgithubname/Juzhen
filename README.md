@@ -7,6 +7,8 @@ Juzhen is a set of C++ APIs for matrix operations. It provides a higher-level in
 
 Requires a C++20-capable compiler. Supports NVIDIA CUDA 12.x (with cuDNN), Apple Silicon (through Metal Performance Shaders) and ROCm.
 
+It also comes as a Python package, which needs no compiler: `pip install pyjuzhen`. See [Python](#python).
+
 ## Features
 
 - CPU matrix operations with BLAS, plus CUDA, ROCm/HIP and Metal backends.
@@ -17,6 +19,7 @@ Requires a C++20-capable compiler. Supports NVIDIA CUDA 12.x (with cuDNN), Apple
 - A [CPU linear assignment solver](docs/cpu-assignment.md) using the Hungarian shortest-augmenting-path algorithm, with rectangular and min/max matching support.
 - [Reproducible CPU/AMD benchmarks](docs/amd-cpu-benchmark.md), including CPU thread-count comparisons and numerical output checks.
 - A [TimesFM-style time-series foundation model](examples/tsfm/README.md) (CUDA), pretrained on public series and evaluated zero-shot on the Chronos benchmarks.
+- A [Python package](#python) (`pip install pyjuzhen`): a numpy-like interface to the matrices, the layers and the optimizer, at the speed of the C++ library.
 
 ## Example
 
@@ -54,7 +57,59 @@ logM 2 by 2
 For AMD GPUs, use `Matrix<ROCMfloat>` in a ROCm build in the same way as
 `Matrix<CUDAfloat>` above. Use `.to_host()` when a CPU matrix is needed.
 
+## Python
+
+The `juzhen` Python module is a numpy-like interface to the same matrices and
+layers. It needs no compiler: there are wheels for Windows (x64), Linux (x64)
+and macOS on Apple silicon.
+
+```
+pip install pyjuzhen          # CPU, and the GPU of a Mac (Metal)
+pip install pyjuzhen-cu12     # instead of it, for an NVIDIA GPU (CUDA 12)
+```
+
+```python
+import numpy as np
+import juzhen as jz
+from juzhen import nn
+
+device = "gpu" if jz.has_gpu() else "cpu"
+
+# the matrices of the C++ example above; @ is the matrix product
+A = jz.array([[1, 2, 3], [4, 5, 6]], device=device)
+B = jz.array([[.1, .2], [.3, .4], [.5, .6]], device=device)
+print(jz.log(jz.exp(A @ B) + 1) / 5)                     # 0.461 0.572 / 0.981 1.280
+
+# a small network learns y = sin(x) from numpy arrays
+x = np.linspace(-3, 3, 2000, dtype=np.float32).reshape(-1, 1)
+net = nn.Sequential(nn.Dense(64, activation="tanh"), nn.Dense(64, activation="tanh"), nn.Linear(1), device=device)
+net.fit(x, np.sin(x), epochs=300, batch_size=100, lr=3e-3, loss="mse", verbose=False)
+print(net.predict(jz.array([[0.5]], device=device)))     # about 0.48: sin(0.5) is 0.479
+```
+
+- Matrices live on the CPU or, with `device="gpu"`, on the GPU of the package
+  (CUDA, ROCm or Metal). Data is one sample per row, and converting to or from
+  numpy copies.
+- Networks are made of the C++ layers (dense, convolution, transformer,
+  embedding) with `nn.Sequential`. `fit()` trains in one call; a training loop
+  can also be written out, with a loss that hands over its gradient
+  (`net.backward(loss.grad)`) and an optimizer.
+- Python adds next to nothing to the running time. A transformer of 29.5
+  million parameters trains at 116.4 ms a step from Python and 115.2 ms from
+  C++ on an RTX 4090 ([how it was measured](python/benchmarks/tinystories_vs_cpp.md)).
+
+Where to go from here:
+
+| | |
+|---|---|
+| [python/README.md](python/README.md) | installing (the GPU packages, building from source), the rules of the interface, `@jz.compile`, the list of examples |
+| [tutorial.ipynb](python/examples/tutorial.ipynb) | a guided tour, from matrices to training networks |
+| [write_story.ipynb](python/examples/write_story.ipynb) | a trained transformer writes children's stories: the weights are downloaded, nothing is trained |
+| [python/examples](python/examples) | Python versions of the C++ demos listed below |
+
 ## Prerequisites
+
+Everything from here on is about building the C++ library; the Python package does not need it.
 
 Initialize the repository's submodules before configuring:
 

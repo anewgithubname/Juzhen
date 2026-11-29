@@ -136,6 +136,19 @@ class TestLayers:
         with pytest.raises(RuntimeError, match="before backward"):
             net.backward(jz.ones(1, 2, device=device))
 
+    def test_predict_takes_numpy(self, device, rng):
+        net = nn.Sequential(nn.Dense(3, 4), nn.Linear(2), device=device)
+        x = rng.standard_normal((5, 3)).astype(np.float32)
+        expected = net.predict(jz.array(x, device=device)).numpy()
+        for given in (x, x.astype(np.float64), x.tolist(), np.asfortranarray(x)):
+            out = net.predict(given)             # copied to the network's device, as fit() does
+            assert isinstance(out, jz.Matrix) and out.device == device
+            close(out, expected)
+        with pytest.raises(ValueError, match="1-D array becomes one column"):
+            net.predict(x[0])
+        with pytest.raises(TypeError, match="use jz.array"):
+            net(x)                               # the call that keeps x for backward() takes a matrix
+
     def test_forward_result_is_a_copy(self, device, rng):
         net = nn.Sequential(nn.Linear(3, 2), device=device)
         x = jz.array(rng.standard_normal((4, 3)), device=device)

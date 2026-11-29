@@ -40,6 +40,9 @@ print(model.evaluate(X_test, Y_test))
   as d x N, the layout they are written for, so nothing is copied or rearranged.
 - Matrices live in Juzhen's memory pool, on the CPU or with `device="gpu"` on the
   GPU backend of the build. Converting to or from numpy copies.
+- `fit`, `evaluate` and `predict` also take numpy arrays and copy them to the
+  network's device themselves. Everything else takes matrices: `net(x)`,
+  `net.jvp` and the functions of `jz` (make one with `jz.array(a, device=...)`).
 - Reading values (`.numpy()`, `.item()`, `print`) waits for the GPU.
 - On the CPU, matrix products use one thread per core (on Windows and Linux,
   where they come from OpenBLAS); `OPENBLAS_NUM_THREADS` set before the import
@@ -101,7 +104,8 @@ prompt = np.arange(3, 3 + seq_len)[None, :] % vocab
 print("next token:", jz.argmax(generator.predict(prompt))[-1])   # 11
 ```
 
-New to the library? Start with the notebook `examples/tutorial.ipynb`.
+New to the library? Start with the notebook `examples/tutorial.ipynb`. To see
+a trained model at work without training one, open `examples/write_story.ipynb`.
 
 ## Performance notes
 
@@ -168,12 +172,14 @@ The scripts in `examples/` run on the GPU when the build has one; `--device cpu`
 |---|---|---|
 | `tutorial.ipynb` | a guided tour of the whole library, step by step | |
 | `cifar_rectified_flow.ipynb` | an image generator on CIFAR-10: a UNet built from `Sequential` pieces, with a speed comparison against C++ | `demo_cnn_rectified.cu` |
+| `write_story.ipynb` | a trained transformer writes children's stories: the weights of `tinystories.py` are downloaded, nothing is trained; word pieces, the probabilities of the next piece, sampling with a temperature | |
 | `helloworld.py` | matrix arithmetic on both devices | `helloworld.cu` |
 | `fit_mnist.py` | `fit()` and `evaluate()` | |
 | `fit_sin.py` | a hand-written training loop | |
 | `demo_mnist.py` | an MLP on MNIST, step by step | `demo_mnist.cu` |
 | `cnn_mnist.py` | convolutions on MNIST | `demo_cnn_mnist.cu` |
 | `rectified_flow.py` | a generative flow; `hstack`, Euler sampling | `demo_rectified.cu` |
+| `text_flow.py` | noise that turns into writing: a flow from a Gaussian to the letters of a word, with sines and cosines as inputs; a picture and an animation (needs matplotlib) | |
 | `transformer_charlm.py` | a character transformer LM on token ids: `Embedding`, `PositionEmbedding`, a tied output, `copy(batch_size=1)` for generation | `demo_transformer.cu` (one-hot), `demo_llm_tokens.cu` |
 | `tinystories.py` | a 29.5 million parameter transformer that writes children's stories: BPE tokens from disk, a learning-rate schedule, top-k sampling, the weight cache of the C++ demo read and written with numpy; measured against C++ in `benchmarks/tinystories_vs_cpp.md` | `demo_tinystories.cu` |
 | `knn.py` | k nearest neighbours with `topk` | `knn.cu` |
