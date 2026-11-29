@@ -204,7 +204,7 @@ class TestFunctions:
         values, positions = jz.topk(A.T, 4, axis=0, largest=largest)
         assert positions.tolist() == order.T.tolist()
         close(values, np.take_along_axis(a, order, 1).T)
-        assert A.numpy() == pytest.approx(a)  # the input is left alone
+        np.testing.assert_array_equal(A.numpy(), a)  # the input is left alone
         with pytest.raises(ValueError, match="k must be"):
             jz.topk(A, shape[1] + 1)
 
