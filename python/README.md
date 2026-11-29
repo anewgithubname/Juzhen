@@ -172,6 +172,7 @@ The scripts in `examples/` run on the GPU when the build has one; `--device cpu`
 | `cnn_mnist.py` | convolutions on MNIST | `demo_cnn_mnist.cu` |
 | `rectified_flow.py` | a generative flow; `hstack`, Euler sampling | `demo_rectified.cu` |
 | `transformer_charlm.py` | a character transformer LM on token ids: `Embedding`, `PositionEmbedding`, a tied output, `copy(batch_size=1)` for generation | `demo_transformer.cu` (one-hot), `demo_llm_tokens.cu` |
+| `tinystories.py` | a 29.5 million parameter transformer that writes children's stories: BPE tokens from disk, a learning-rate schedule, top-k sampling, the weight cache of the C++ demo read and written with numpy; measured against C++ in `benchmarks/tinystories_vs_cpp.md` | `demo_tinystories.cu` |
 | `knn.py` | k nearest neighbours with `topk` | `knn.cu` |
 | `demo.py` | a tour with timings: stacking, slicing, an iteration for a matrix inverse, density-ratio estimation | `demo.cu` |
 | `demo_gemm.py` | a benchmark of the matrix product | `demo_gemm.cu` |

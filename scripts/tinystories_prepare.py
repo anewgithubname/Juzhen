@@ -7,8 +7,14 @@
 3. Exports the tokenizer in a simple line-based format (tokenizer.txt) that the
    C++ demo can parse: vocab strings + merges as id triples.
 
-All inputs/outputs live on the external scratch disk:
-    /mnt/external_hdd/data/nlp/tinystories/
+All inputs/outputs live in one folder: $TS_DATA if it is set (the variable
+examples/demo_tinystories.cu and python/examples/tinystories.py read too),
+else the external scratch disk /mnt/external_hdd/data/nlp/tinystories/. The
+two text files come from the dataset's public home:
+
+    U=https://huggingface.co/datasets/roneneldan/TinyStories/resolve/main
+    curl -L -O $U/TinyStoriesV2-GPT4-train.txt     # 2.2 GB
+    curl -L -O $U/TinyStoriesV2-GPT4-valid.txt     # 22 MB
 """
 
 import json
@@ -18,7 +24,7 @@ import sys
 import numpy as np
 from tokenizers import Tokenizer, models, trainers, pre_tokenizers, decoders
 
-BASE = "/mnt/external_hdd/data/nlp/tinystories"
+BASE = os.environ.get("TS_DATA") or "/mnt/external_hdd/data/nlp/tinystories"
 TRAIN_TXT = f"{BASE}/TinyStoriesV2-GPT4-train.txt"
 VALID_TXT = f"{BASE}/TinyStoriesV2-GPT4-valid.txt"
 VOCAB_SIZE = 4096
