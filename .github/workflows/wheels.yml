@@ -2,15 +2,16 @@
 # Windows and Linux for the CPU, macOS on Apple silicon for the CPU and Metal. The settings are in
 # python/pyproject.toml under [tool.cibuildwheel]. The wheels are kept as artifacts of the run.
 #
-# A tag that starts with v (v0.1.0) also uploads them to PyPI as the project pyjuzhen, once all three
-# systems have built and passed. The upload uses PyPI's trusted publishing: PyPI knows this repository,
-# this file and the environment "pypi", so no password or token is stored anywhere. The tag has to be
-# the version in python/pyproject.toml.
+# A tag that starts with v (v0.1.1) also uploads them to PyPI, once every job has built and passed: the
+# wheels above as the project pyjuzhen, the CUDA wheels as the project pyjuzhen-cu12. The uploads use
+# PyPI's trusted publishing: PyPI knows this repository, this file and the environment "pypi" for both
+# projects, so no password or token is stored anywhere. The tag has to be the version in
+# python/pyproject.toml, which the two projects share.
 name: wheels
 
 on:
   push:
-    branches: [main, cuda-wheels]
+    branches: [main]
     tags: ["v*"]
     paths:
       - "python/**"
@@ -107,7 +108,7 @@ jobs:
 
   publish:
     name: publish to PyPI
-    needs: build
+    needs: [build, cuda]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: pypi
@@ -126,6 +127,32 @@ jobs:
           for wheel in dist/*.whl; do
             case "$(basename "$wheel")" in
               pyjuzhen-"$version"-*) ;;
+              *) echo "::error::$wheel is not version $version (tag $GITHUB_REF_NAME)"; exit 1 ;;
+            esac
+          done
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-cuda:
+    name: publish the CUDA wheels to PyPI
+    needs: [build, cuda]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write  # for PyPI's trusted publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cu12-wheels-*
+          path: dist
+          merge-multiple: true
+      - name: The tag is the version of the wheels
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          ls dist
+          for wheel in dist/*.whl; do
+            case "$(basename "$wheel")" in
+              pyjuzhen_cu12-"$version"-*) ;;
               *) echo "::error::$wheel is not version $version (tag $GITHUB_REF_NAME)"; exit 1 ;;
             esac
           done
