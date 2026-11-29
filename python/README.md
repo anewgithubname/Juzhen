@@ -9,8 +9,19 @@ pip install pyjuzhen
 
 No compiler is needed on Windows (x64), Linux (x64) and macOS on Apple silicon,
 with Python 3.9 to 3.15. The package is called `pyjuzhen`; the module is
-`juzhen`. These packages compute on the CPU, and on the GPU through Metal on a
-Mac; for CUDA or ROCm build from source (see Building).
+`juzhen`. It computes on the CPU, and on the GPU through Metal on a Mac.
+
+With an NVIDIA card on Linux, install the CUDA package instead:
+
+```
+pip install pyjuzhen-cu12
+```
+
+It is the same module with `device="gpu"` on CUDA. It needs the NVIDIA driver
+and nothing else: pip brings the CUDA 12 libraries along as NVIDIA's own
+packages (about 1.4 GB). Install one of the two, not both: they are the same
+`juzhen` module. On a machine without the card it still imports and computes
+on the CPU. For CUDA on Windows or for ROCm, build from source (see Building).
 
 ```python
 import juzhen as jz

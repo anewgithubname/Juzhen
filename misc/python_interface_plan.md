@@ -362,6 +362,8 @@ for epoch in range(5):
 
 **第 3 步的进展（2026-11-28）。** `.github/workflows/wheels.yml` 用 cibuildwheel 在 GitHub Actions 上编出 21 个 wheel：Windows 和 Linux 的 CPU 版、Apple 芯片 macOS 的 CPU 加 Metal 版，各覆盖 Python 3.9 到 3.15，每个都装进干净环境跑过 `python/tests`。发布名是 `pyjuzhen`。CI 的机器上 GPU 靠不住，所以 Metal 那一半是把 CI 编出的包拿到 M2 上测的（523 个通过）；Linux 的包另在一台 Ubuntu 24.04 上测过。还没有做的：上传到 PyPI（要先在 PyPI 上把这个仓库登记为可信发布来源）、CUDA 和 ROCm 的包、源码包（`pyproject.toml` 在 `python/` 里而 CMake 工程是整个仓库，现在打不出能独立编译的源码包）、释放 GIL。
 
+**CUDA 的包（2026-11-29）。** `pyjuzhen-cu12` 是同一个模块用 CUDA 后端编出来的另一个项目，CUDA 的库不打进包里，而是把 NVIDIA 在 PyPI 上发布的 `nvidia-cuda-runtime-cu12`、`nvidia-cublas-cu12`、`nvidia-curand-cu12`、`nvidia-cudnn-cu12` 声明为依赖，模块到 `site-packages/nvidia/<名字>/lib` 里去找它们（`JUZHEN_NVIDIA_PACKAGES`，`python/tools/cuda_variant.py`）。用户机器上只需要显卡驱动。CI 在 manylinux 容器里装 CUDA 12.9 和 cuDNN 9 的编译器和头文件，编出七个 Python 版本的包（各约 14 MB，含 OpenBLAS）。CI 的机器没有 N 卡，只测 CPU 那一半；为此模块改成了没有显卡时也能导入（`jz.has_gpu()` 为 False，`device="gpu"` 给出原因）。GPU 那一半是把 CI 编出的包装到 RTX 4090 上测的：进程加载的 CUDA 库全部来自 NVIDIA 的 pip 包，524 个测试通过。还没有发布；Windows 的 CUDA 包和 ROCm 的包没有做。
+
 **验证是瓶颈。** 每加一个绑定，都要在每个后端上验证。所以先把 CPU 版做好，再逐个加 GPU 后端。
 
 ## 12. 已定

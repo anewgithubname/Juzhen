@@ -1,5 +1,10 @@
 """The matrix layer against numpy, on every device of the build."""
 
+import json
+import os
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 from conftest import GPU, close
@@ -253,6 +258,40 @@ class TestDevices:
         assert A.to(device) is A
         close(A.to("cpu"), a)
         assert A.to("cpu").device == "cpu"
+
+    @pytest.mark.skipif(jz.backend() not in ("cuda", "rocm"), reason="needs a build with CUDA or ROCm")
+    def test_a_gpu_build_without_its_gpu(self):
+        # a wheel with a GPU backend also has to work where that GPU is missing: hide the devices from a
+        # new process and see that the import succeeds, the CPU computes and device="gpu" is a sentence
+        code = """
+import json
+import juzhen as jz
+answers = {"has_gpu": jz.has_gpu(), "backend": jz.backend()}
+if not jz.has_gpu():
+    A = jz.ones(3, 3)
+    answers["cpu"] = float(jz.sum(A @ A))
+    jz.manual_seed(3)
+    jz.synchronize()
+    jz.empty_cache()
+    for name, call in (("zeros", lambda: jz.zeros(2, 2, device="gpu")), ("to", lambda: A.to("gpu")),
+                       ("net", lambda: jz.Sequential(jz.Linear(3, 2), device="gpu"))):
+        try:
+            call()
+            answers[name] = "no error"
+        except ValueError as e:
+            answers[name] = str(e)
+print("ANSWERS " + json.dumps(answers))
+"""
+        hidden = dict(os.environ, CUDA_VISIBLE_DEVICES="", HIP_VISIBLE_DEVICES="", ROCR_VISIBLE_DEVICES="")
+        run = subprocess.run([sys.executable, "-c", code], env=hidden, capture_output=True, text=True, timeout=300)
+        assert run.returncode == 0, run.stderr[-2000:]
+        answers = json.loads(next(line for line in run.stdout.splitlines() if line.startswith("ANSWERS "))[8:])
+        if answers["has_gpu"]:
+            pytest.skip("the devices of this backend cannot be hidden from a process on this machine")
+        assert answers["backend"] == jz.backend() and answers["cpu"] == 27.0
+        for name in ("zeros", "to", "net"):
+            assert "no GPU can be used here" in answers[name] and "use device='cpu'" in answers[name], answers
+        assert "[error]" not in run.stderr  # nothing is logged as an error of the library
 
     @pytest.mark.skipif(not GPU, reason="needs a GPU build")
     def test_mixing_devices_says_so(self, rng):
