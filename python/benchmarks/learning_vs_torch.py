@@ -16,10 +16,12 @@ compared directly:
     power iteration       the largest eigenvalue of a covariance matrix
     MLP classifier        64-256-256-10 with ReLU, AdamW, softmax cross-entropy, one pass in batches of 256
     MLP regression        1-64-64-1 with tanh, AdamW, squared error
+    CNN classifier        two 3 x 3 convolutions (the second with stride 2) and a linear layer on 12 x 12 images
 
 The networks start from the same weights in both libraries and see the same batches in the same order, so
 their loss curves can be laid side by side: the first loss has to agree to rounding, later ones drift apart
-slowly as rounding differences grow.
+slowly as rounding differences grow. A build of Juzhen has its convolutions on one device (the GPU if it
+has one); on the other device the CNN is left out.
 
 Each library runs in a process of its own. A program runs twice and the second run is timed, from its first
 step to the moment the device has finished its last; the time is per step, in milliseconds.
@@ -34,8 +36,10 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from linalg_vs_torch import environment, torch_gpu  # noqa: E402
 
-PROGRAMS = ["least squares", "logistic regression", "k-means", "power iteration", "MLP classifier", "MLP regression"]
+PROGRAMS = ["least squares", "logistic regression", "k-means", "power iteration", "MLP classifier", "MLP regression",
+            "CNN classifier"]
 BATCH = 256
+CNN_BATCH = 64
 
 
 def data():
@@ -68,6 +72,17 @@ def data():
     x = rng.uniform(-np.pi, np.pi, (300 * BATCH, 1)).astype(f)
     d["regress"] = (x, np.sin(3 * x))
     d["regress_weights"] = [(rng.standard_normal((o, i)) / np.sqrt(i)).astype(f) for i, o in ((1, 64), (64, 64), (64, 1))]
+    # images: 4 kinds of 12 x 12 pictures (a smooth pattern each) under noise; 120 batches of 64 to train on, 10 to test
+    patterns = rng.standard_normal((4, 12, 12)).astype(f)
+    patterns = (patterns + np.roll(patterns, 1, 1) + np.roll(patterns, 1, 2) + np.roll(patterns, (1, 1), (1, 2))) / 2
+    kinds = rng.integers(0, 4, 130 * CNN_BATCH)
+    images = (0.5 * patterns[kinds] + rng.standard_normal((len(kinds), 12, 12), dtype=f)).reshape(len(kinds), 144)
+    cut = 120 * CNN_BATCH
+    d["images"] = (images[:cut], kinds[:cut], images[cut:], kinds[cut:])
+    # kernels as PyTorch shapes them: out x in x height x width
+    d["image_weights"] = [(np.sqrt(2 / 9) * rng.standard_normal((8, 1, 3, 3))).astype(f),
+                          (np.sqrt(2 / 72) * rng.standard_normal((8, 8, 3, 3))).astype(f),
+                          (rng.standard_normal((4, 288)) / np.sqrt(288)).astype(f)]
     return d
 
 
@@ -167,18 +182,19 @@ def juzhen_programs(d, device):
         yield 50
         yield {"eigenvalue": (v.T @ A @ v).item()}
 
-    def train(layers, weights, X, Y, loss_fn, lr, labels):
+    def train(layers, weights, X, Y, loss_fn, lr, labels, batch=BATCH):
         net = nn.Sequential(*layers, device=device)
         net.build(X.shape[1])
         state = net.state_dict()
         for k, w in enumerate(weights):
-            state[f"layer{k}.weight"] = w
+            # a convolution keeps its kernels as one column, in the order of PyTorch's out x in x height x width
+            state[f"layer{k}.weight"] = w.reshape(state[f"layer{k}.weight"].shape)
             state[f"layer{k}.bias"] = np.zeros_like(state[f"layer{k}.bias"])
         net.load_state_dict(state)
         opt = optim.AdamW(net.parameters(), lr=lr, weight_decay=0.01)
-        steps = len(X) // BATCH
-        xs = [on(X[i * BATCH:(i + 1) * BATCH]) for i in range(steps)]
-        ys = [Y[i * BATCH:(i + 1) * BATCH] if labels else on(Y[i * BATCH:(i + 1) * BATCH]) for i in range(steps)]
+        steps = len(X) // batch
+        xs = [on(X[i * batch:(i + 1) * batch]) for i in range(steps)]
+        ys = [Y[i * batch:(i + 1) * batch] if labels else on(Y[i * batch:(i + 1) * batch]) for i in range(steps)]
         losses = []
         yield
         for x, y in zip(xs, ys):
@@ -208,8 +224,21 @@ def juzhen_programs(d, device):
         net, losses = next(run)
         yield {"losses": losses}
 
+    def cnn():
+        X, y, Xt, yt = d["images"]
+        B = CNN_BATCH
+        run = train([nn.Conv2d(1, 8, 3, image_size=12, batch_size=B, padding=1),
+                     nn.Conv2d(8, 8, 3, image_size=12, batch_size=B, padding=1, stride=2), nn.Linear(4)],
+                    d["image_weights"], X, y, nn.softmax_cross_entropy, 1e-3, True, batch=B)
+        yield next(run)
+        yield next(run)
+        net, losses = next(run)
+        right = sum(int(np.sum(jz.argmax(net.predict(on(Xt[i:i + B]))) == yt[i:i + B])) for i in range(0, len(Xt), B))
+        yield {"losses": losses, "test accuracy": right / len(Xt)}
+
     return {"least squares": least_squares, "logistic regression": logistic, "k-means": kmeans,
-            "power iteration": power, "MLP classifier": classifier, "MLP regression": regression}, jz.synchronize
+            "power iteration": power, "MLP classifier": classifier, "MLP regression": regression,
+            "CNN classifier": cnn}, jz.synchronize
 
 
 # ------------------------------------------------------------------ PyTorch
@@ -265,14 +294,15 @@ def torch_programs(d, device):
         yield 50
         yield {"eigenvalue": (v.T @ A @ v).item()}
 
-    def train(sizes, activation, weights, X, Y, loss_fn, lr, labels):
-        layers = []
-        for k, (i, o) in enumerate(zip(sizes, sizes[1:])):
-            layers.append(torch.nn.Linear(i, o))
-            if k < len(sizes) - 2:
-                layers.append(activation())
+    def train(sizes, activation, weights, X, Y, loss_fn, lr, labels, batch=BATCH, layers=None):
+        if layers is None:
+            layers = []
+            for k, (i, o) in enumerate(zip(sizes, sizes[1:])):
+                layers.append(torch.nn.Linear(i, o))
+                if k < len(sizes) - 2:
+                    layers.append(activation())
         net = torch.nn.Sequential(*layers).to(where)
-        linear = [m for m in net if isinstance(m, torch.nn.Linear)]
+        linear = [m for m in net if isinstance(m, (torch.nn.Linear, torch.nn.Conv2d))]
         with torch.no_grad():
             for m, w in zip(linear, weights):
                 m.weight.copy_(on(w))
@@ -280,9 +310,9 @@ def torch_programs(d, device):
         # as Juzhen's AdamW: the weights decay, the biases do not
         opt = torch.optim.AdamW([{"params": [m.weight for m in linear], "weight_decay": 0.01},
                                  {"params": [m.bias for m in linear], "weight_decay": 0.0}], lr=lr)
-        steps = len(X) // BATCH
-        xs = [on(X[i * BATCH:(i + 1) * BATCH]) for i in range(steps)]
-        ys = [on(Y[i * BATCH:(i + 1) * BATCH]) for i in range(steps)]
+        steps = len(X) // batch
+        xs = [on(X[i * batch:(i + 1) * batch]) for i in range(steps)]
+        ys = [on(Y[i * batch:(i + 1) * batch]) for i in range(steps)]
         losses = []
         yield
         for x, y in zip(xs, ys):
@@ -314,8 +344,23 @@ def torch_programs(d, device):
         net, losses = next(run)
         yield {"losses": losses}
 
+    def cnn():
+        X, y, Xt, yt = d["images"]
+        layers = [torch.nn.Unflatten(1, (1, 12, 12)), torch.nn.Conv2d(1, 8, 3, padding=1), torch.nn.ReLU(),
+                  torch.nn.Conv2d(8, 8, 3, padding=1, stride=2), torch.nn.ReLU(), torch.nn.Flatten(),
+                  torch.nn.Linear(288, 4)]
+        run = train(None, None, d["image_weights"], X, y, torch.nn.functional.cross_entropy, 1e-3, True,
+                    batch=CNN_BATCH, layers=layers)
+        yield next(run)
+        yield next(run)
+        net, losses = next(run)
+        with torch.no_grad():
+            accuracy = float(np.mean(net(on(Xt)).argmax(1).cpu().numpy() == yt))
+        yield {"losses": losses, "test accuracy": accuracy}
+
     return {"least squares": least_squares, "logistic regression": logistic, "k-means": kmeans,
-            "power iteration": power, "MLP classifier": classifier, "MLP regression": regression}, sync
+            "power iteration": power, "MLP classifier": classifier, "MLP regression": regression,
+            "CNN classifier": cnn}, sync
 
 
 # ------------------------------------------------------------------ running and comparing
@@ -348,7 +393,14 @@ def run(lib, device, out):
             programs, sync = juzhen_programs(d, device)
         report = {"environment": environment(lib, device), "results": {}}
         for name in PROGRAMS:
-            timed(programs[name], sync)                      # the first run warms everything up
+            try:
+                timed(programs[name], sync)                  # the first run warms everything up
+            except ValueError as error:
+                if "is not available on device" not in str(error):
+                    raise
+                report["results"][name] = {"not available": str(error)}
+                print(f"{lib:>6} {device} {name:<20} left out: {error}", flush=True)
+                continue
             result, ms = timed(programs[name], sync)
             result["ms per step"] = ms
             report["results"][name] = result
@@ -380,9 +432,13 @@ def compare(juzhen_file, torch_file=None, numpy_file=None):
         print(f"| {name} | {quantity} | {show(mine)} | {show(other)} | {show(exact)} | "
               f"{'yes' if ok else 'NO'}{'' if against else ' (nothing to compare with)'} |")
 
+    left_out = [name for name in PROGRAMS if "not available" in ours["results"].get(name, {"not available": ""})]
     for name in PROGRAMS:
+        if name in left_out:
+            print(f"| {name} | | left out: no convolution on this device in this build | | | |")
+            continue
         mine = ours["results"][name]
-        other = theirs["results"][name] if theirs else {}
+        other = theirs["results"].get(name, {}) if theirs else {}
         exact = reference.get(name, {})
         if "losses" in mine:
             there = other.get("losses")
@@ -405,6 +461,8 @@ def compare(juzhen_file, torch_file=None, numpy_file=None):
         print("| program | juzhen | torch | torch / juzhen |")
         print("|---|---|---|---|")
         for name in PROGRAMS:
+            if name in left_out or name not in theirs["results"]:
+                continue
             a, b = ours["results"][name]["ms per step"], theirs["results"][name]["ms per step"]
             print(f"| {name} | {a:.3f} | {b:.3f} | {b / a:.2f} |")
     print(f"\n{'every number agrees' if not bad else str(bad) + ' NUMBERS DISAGREE'} "
