@@ -573,7 +573,14 @@ class Sequential:
 
     @_recorded(method=True)
     def predict(self, x):
-        """The output without keeping x (no backward() afterwards)."""
+        """The output without keeping x (no backward() afterwards).
+
+        Like fit() and evaluate(), predict() also takes a numpy array or a
+        list and copies it to the network's device first. The output is a
+        matrix on that device either way.
+        """
+        if isinstance(x, (np.ndarray, list, tuple)) and not self.takes_ids:
+            x = jz.array(x, device=self.device)
         ids = self._check(x)
         self._forget("predict")
         return self._net.predict(x) if ids is None else self._net.predict_ids(*ids)

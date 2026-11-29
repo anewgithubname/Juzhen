@@ -40,6 +40,9 @@ print(model.evaluate(X_test, Y_test))
   as d x N, the layout they are written for, so nothing is copied or rearranged.
 - Matrices live in Juzhen's memory pool, on the CPU or with `device="gpu"` on the
   GPU backend of the build. Converting to or from numpy copies.
+- `fit`, `evaluate` and `predict` also take numpy arrays and copy them to the
+  network's device themselves. Everything else takes matrices: `net(x)`,
+  `net.jvp` and the functions of `jz` (make one with `jz.array(a, device=...)`).
 - Reading values (`.numpy()`, `.item()`, `print`) waits for the GPU.
 - On the CPU, matrix products use one thread per core (on Windows and Linux,
   where they come from OpenBLAS); `OPENBLAS_NUM_THREADS` set before the import
