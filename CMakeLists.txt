@@ -51,6 +51,14 @@ if(NVIDIA_CUDA)
 
     set(CMAKE_CUDA_STANDARD 20)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    if(MSVC)
+        # spdlog's formatting library refuses to compile on Windows unless string
+        # literals are UTF-8. MSVC gets /utf-8 for that, but nvcc's own front end
+        # reads the files first and has no such switch, so the check is turned
+        # off for the files nvcc compiles (MSVC still gets /utf-8 for them).
+        add_compile_options($<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>)
+        add_compile_definitions($<$<COMPILE_LANGUAGE:CUDA>:FMT_UNICODE=0>)
+    endif()
 
 elseif(ROCM_HIP)
     message("BUILD WITH ROCM/HIP SUPPORT! (scaffold)")

@@ -48,7 +48,8 @@ endif()
 # A wheel for PyPI does not carry the CUDA libraries: NVIDIA publishes them as packages
 # (nvidia-cublas-cu12 and the like), which pip installs next to juzhen, in
 # site-packages/nvidia/<name>/lib. The module looks for them there first, then where the
-# system has them. See python/tools/cuda_variant.py.
+# system has them. See python/tools/cuda_variant.py. (On Windows the folder is
+# nvidia/<name>/bin and juzhen/__init__.py does the looking, see the end of this file.)
 option(JUZHEN_NVIDIA_PACKAGES "Find the CUDA libraries in NVIDIA's pip packages at run time" OFF)
 if(NVIDIA_CUDA AND JUZHEN_NVIDIA_PACKAGES AND UNIX)
     set_target_properties(_core PROPERTIES INSTALL_RPATH
@@ -59,8 +60,13 @@ install(TARGETS _core LIBRARY DESTINATION juzhen)
 
 # Windows does not look in PATH for the DLLs of an extension module, so
 # juzhen/__init__.py adds the GPU runtime's folder, recorded here.
+# A wheel for PyPI (JUZHEN_NVIDIA_PACKAGES) records no folder of the build machine:
+# the module then loads the DLLs of NVIDIA's pip packages, site-packages/nvidia/<name>/bin.
 set(JUZHEN_DLL_DIRS "")
-if(WIN32 AND NVIDIA_CUDA)
+set(_nvidia_packages "False")
+if(WIN32 AND NVIDIA_CUDA AND JUZHEN_NVIDIA_PACKAGES)
+    set(_nvidia_packages "True")
+elseif(WIN32 AND NVIDIA_CUDA)
     list(APPEND JUZHEN_DLL_DIRS "${CUDAToolkit_BIN_DIR}")
 elseif(WIN32 AND ROCM_HIP)
     if(DEFINED ENV{HIP_PATH})
@@ -76,7 +82,8 @@ foreach(_dir IN LISTS JUZHEN_DLL_DIRS)
 endforeach()
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/_build_config.py"
     "# Written by python/CMakeLists.txt when the module was built.\n"
-    "backend_dll_dirs = [\n${_dll_dirs}]\n")
+    "backend_dll_dirs = [\n${_dll_dirs}]\n"
+    "nvidia_packages = ${_nvidia_packages}\n")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/_build_config.py" DESTINATION juzhen)
 
 # Metal: the compiled shaders go next to the module, where mpsInit() looks

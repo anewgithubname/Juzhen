@@ -38,9 +38,23 @@ import numpy as np
 if os.name == "nt":
     # Windows does not search PATH for an extension's DLLs: add the GPU
     # runtime's folder recorded at build time (OpenBLAS sits next to _core).
-    from ._build_config import backend_dll_dirs
+    # A wheel from PyPI finds the CUDA libraries in NVIDIA's pip packages
+    # instead, or failing that in a CUDA toolkit (CUDA_PATH).
+    from . import _build_config
 
-    for _dir in backend_dll_dirs:
+    _dirs = list(_build_config.backend_dll_dirs)
+    if getattr(_build_config, "nvidia_packages", False):
+        _nvidia = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "nvidia")
+        _dirs += [os.path.join(_nvidia, _name, "bin")
+                  for _name in ("cuda_runtime", "cublas", "curand", "cudnn", "cuda_nvrtc")]
+        _dirs = [_dir for _dir in _dirs if os.path.isdir(_dir)]
+        if _dirs:
+            # cuDNN loads its parts by name when a convolution first runs, and
+            # that search goes through PATH, not the folders added below.
+            os.environ["PATH"] = os.pathsep.join(_dirs + [os.environ.get("PATH", "")])
+        elif os.environ.get("CUDA_PATH"):
+            _dirs.append(os.path.join(os.environ["CUDA_PATH"], "bin"))
+    for _dir in _dirs:
         if os.path.isdir(_dir):
             os.add_dll_directory(_dir)
 
