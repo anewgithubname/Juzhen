@@ -259,6 +259,29 @@ class TestDevices:
         close(A.to("cpu"), a)
         assert A.to("cpu").device == "cpu"
 
+    def test_blas_threads(self):
+        # one thread per core by default, and a number the user set is kept: asked in new processes,
+        # because the count is settled when the module is imported
+        def asked(**variables):
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("OPENBLAS_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS")}
+            env.update(variables)
+            code = ("import json, os, juzhen as jz; A = jz.ones(300, 300); s = float(jz.sum(A @ A)); "
+                    "print('ANSWER ' + json.dumps([jz._core.blas_threads(), jz._physical_cores(), os.cpu_count(), s]))")
+            out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+            assert out.returncode == 0, out.stderr
+            return json.loads(next(line for line in out.stdout.splitlines() if line.startswith("ANSWER "))[7:])
+
+        threads, cores, logical, total = asked()
+        assert total == 300.0 ** 3
+        if threads == 0:
+            pytest.skip("the BLAS of this build does not say how many threads it uses")
+        assert 1 <= threads <= logical
+        if cores:
+            assert threads <= cores
+        limited, _, _, total = asked(OPENBLAS_NUM_THREADS="1")
+        assert limited == 1 and total == 300.0 ** 3
+
     @pytest.mark.skipif(jz.backend() not in ("cuda", "rocm"), reason="needs a build with CUDA or ROCm")
     def test_a_gpu_build_without_its_gpu(self):
         # a wheel with a GPU backend also has to work where that GPU is missing: hide the devices from a

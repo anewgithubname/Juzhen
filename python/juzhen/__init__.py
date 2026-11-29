@@ -32,6 +32,8 @@ import abc
 import atexit
 import math
 import os
+import struct
+import sys
 
 import numpy as np
 
@@ -79,8 +81,49 @@ except ImportError as _error:
             "normally installs them with it: pip install nvidia-cuda-runtime-cu12 nvidia-cublas-cu12 "
             "nvidia-curand-cu12 nvidia-cudnn-cu12") from None
     raise
-from . import _compile
-from ._compile import CompileError, compile  # noqa: A004 - jz.compile, as torch.compile
+
+
+def _physical_cores():
+    """The cores this process may use, two threads of one core counted once; None when it cannot be told."""
+    try:
+        if sys.platform.startswith("linux"):
+            cores = set()
+            for cpu in os.sched_getaffinity(0):
+                with open(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list") as f:
+                    cores.add(f.read().strip())
+            return len(cores) or None
+        if os.name == "nt":
+            import ctypes
+            kernel = ctypes.WinDLL("kernel32")
+            size = ctypes.c_ulong(0)
+            kernel.GetLogicalProcessorInformationEx(0, None, ctypes.byref(size))  # 0: one record for each core
+            records = ctypes.create_string_buffer(size.value)
+            if not kernel.GetLogicalProcessorInformationEx(0, records, ctypes.byref(size)):
+                return None
+            cores = offset = 0
+            while offset + 8 <= size.value:
+                relationship, length = struct.unpack_from("II", records, offset)
+                if length < 8:
+                    return None
+                cores += relationship == 0
+                offset += length
+            return cores or None
+    except (OSError, ValueError, AttributeError, struct.error):
+        pass
+    return None
+
+
+# OpenBLAS starts one thread for every logical CPU. Two threads on one core get in each other's way in the
+# small and medium products that make up most programs (a 20000 x 200 matrix times a vector on 8 cores with
+# 16 threads: 0.61 ms, with 8 threads: 0.39 ms; large products take the same time), so the default here is
+# one thread per core, as in PyTorch. A count the user set (OPENBLAS_NUM_THREADS, OMP_NUM_THREADS) is kept.
+if not any(os.environ.get(_name) for _name in ("OPENBLAS_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS")):
+    _cores = _physical_cores()
+    if _cores:
+        _core.limit_blas_threads(_cores)
+
+from . import _compile  # noqa: E402
+from ._compile import CompileError, compile  # noqa: A004, E402 - jz.compile, as torch.compile
 
 __all__ = [
     "compile", "CompileError", "Matrix", "array", "zeros", "ones", "randn", "rand", "zeros_like", "ones_like",

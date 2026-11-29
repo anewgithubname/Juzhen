@@ -1559,6 +1559,34 @@ void bind(nb::module_ &top, nb::module_ &sub) {
     bind_training<D>(sub);
 }
 
+// The number of threads of OpenBLAS, which juzhen/__init__.py lowers to one per core. Windows always
+// links the OpenBLAS of the repository. On Linux the BLAS may be another one (a build from source), so
+// the two functions are weak there and absent ones leave the count alone. Accelerate (macOS) and the
+// built-in kernels (BLAS_FREE) have nothing to set.
+#if defined(_WIN32) && !defined(JUZHEN_NO_BLAS)
+#define JZ_OPENBLAS_THREADS true
+#elif defined(__linux__) && !defined(JUZHEN_NO_BLAS)
+extern "C" void openblas_set_num_threads(int) __attribute__((weak));
+extern "C" int openblas_get_num_threads(void) __attribute__((weak));
+#define JZ_OPENBLAS_THREADS (openblas_set_num_threads != nullptr && openblas_get_num_threads != nullptr)
+#endif
+
+// the threads the BLAS uses, 0 when that is not known here
+int blas_threads() {
+#ifdef JZ_OPENBLAS_THREADS
+    if (JZ_OPENBLAS_THREADS) return openblas_get_num_threads();
+#endif
+    return 0;
+}
+
+// use at most n threads; returns the number in use afterwards (0: unknown)
+int limit_blas_threads(int n) {
+#ifdef JZ_OPENBLAS_THREADS
+    if (JZ_OPENBLAS_THREADS && n >= 1 && n < openblas_get_num_threads()) openblas_set_num_threads(n);
+#endif
+    return blas_threads();
+}
+
 }  // namespace jzpy
 
 using namespace jzpy;
@@ -1603,6 +1631,8 @@ NB_MODULE(_core, m) {
     m.def("manual_seed", &manual_seed, "seed"_a);
     m.def("synchronize", &synchronize, "Wait until the GPU has finished all queued work.");
     m.def("empty_cache", &Juzhen::release_cached, "Free the pooled memory no matrix is using.");
+    m.def("blas_threads", &blas_threads, "The threads of the CPU's BLAS (0: not known in this build).");
+    m.def("limit_blas_threads", &limit_blas_threads, "n"_a, "Use at most n threads in the CPU's BLAS.");
     m.def("attach_streams", &attach_streams);
     m.def("detach_streams", &detach_streams);
 }
