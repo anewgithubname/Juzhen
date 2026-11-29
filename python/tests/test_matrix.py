@@ -193,8 +193,8 @@ class TestFunctions:
         close(jz.abs(A), np.abs(a))
 
     @pytest.mark.parametrize("largest", [True, False])
-    # CUDA and ROCm select up to a million numbers on the host and more (the last shape) on the device
-    @pytest.mark.parametrize("shape", [(1, 9), (6, 9), (20, 9), (300, 3400)])
+    # CUDA and ROCm select up to four million numbers on the host and more (the last shape) on the device
+    @pytest.mark.parametrize("shape", [(1, 9), (6, 9), (20, 9), (1300, 3100)])
     def test_topk(self, device, rng, largest, shape):
         a, A = pair(rng, device, shape)
         order = np.argsort(-a if largest else a, axis=1, kind="stable")[:, :4]
@@ -213,13 +213,13 @@ class TestFunctions:
         # equal numbers in the order of their positions, NaN left out, and a group with fewer than k
         # numbers filled up with NaN and position -1: on the host and (the wide matrix) on the device
         rng = np.random.default_rng(5)
-        for shape in ((7, 30), (300, 3400)):
+        for shape, ks in (((7, 100), (5, 70)), ((1300, 3100), (5,))):  # the CPU selects differently above k = 64
             a = rng.integers(0, 4, shape).astype(np.float32)        # many ties
             a[rng.random(shape) < 0.3] = np.nan
             a[0, 3:] = np.nan                                       # three numbers in the first row
             a[1] = np.nan                                           # none in the second
             key = np.where(np.isnan(a), np.inf, -a if largest else a)
-            for k in (5, 20):                                       # the CPU selects differently from k = 16
+            for k in ks:
                 values, positions = jz.topk(jz.array(a, device=device), k, largest=largest)
                 order = np.argsort(key, axis=1, kind="stable")[:, :k]
                 expected = np.take_along_axis(a, order, 1)

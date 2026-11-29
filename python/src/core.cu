@@ -802,12 +802,33 @@ std::tuple<Matrix<D>, Matrix<D>> topk_axis(const Matrix<D> &m, int k, int axis, 
         throw std::invalid_argument("k must be between 1 and " + std::to_string(n) + ", got " +
                                     std::to_string(k));
     if constexpr (std::is_same_v<D, float>) {
-        // On the CPU, for a larger k: a group's numbers with their positions, the k best moved to the
-        // front and put in order. The time is linear in the size of the group whatever k is (the 40
-        // largest of each of 256 rows of 4096: 9 ms, against 21 ms for the k passes below), but a
-        // pass is so cheap that the passes win for a small k (the 7 nearest of 6000: 3.5 ns a number
-        // against 6.5), hence the limit.
-        if (k >= 16) {
+        // On the CPU, one pass over each group that keeps the k best so far in order, in the group's
+        // place in the result. Nearly every number is turned away by one comparison with the last of
+        // them, so the time hardly depends on k: about a nanosecond a number.
+        if (k <= 64)
+            return values_and_positions(reduce([k, largest](float *v, float *out, int len, int) {
+                int found = 0;
+                for (int j = 0; j < len; ++j) {
+                    const float x = v[j];
+                    if (x != x) continue;
+                    if (found == k && !(largest ? x > out[k - 1] : x < out[k - 1])) continue;
+                    // a place opens at the end; the numbers x beats move up, equal ones stay in front
+                    int i = found < k ? found++ : k - 1;
+                    for (; i > 0 && (largest ? x > out[i - 1] : x < out[i - 1]); --i) {
+                        out[i] = out[i - 1];
+                        out[k + i] = out[k + i - 1];
+                    }
+                    out[i] = x;
+                    out[k + i] = (float)j;
+                }
+                for (int i = found; i < k; ++i) {
+                    out[i] = NAN;
+                    out[k + i] = -1.0f;
+                }
+            }, m, axis, 2 * k), k, axis);
+        // For a large k keeping that order would cost too much: the group's numbers with their
+        // positions, the k best moved to the front (linear in the size of the group) and sorted.
+        {
             std::vector<std::pair<float, int>> numbers;
             numbers.reserve(n);
             return values_and_positions(reduce([&numbers, k, largest](float *v, float *out, int len, int) {
@@ -833,20 +854,21 @@ std::tuple<Matrix<D>, Matrix<D>> topk_axis(const Matrix<D> &m, int k, int axis, 
         // the 2000 rows of a nearest-neighbour search and slow for a few rows: the 40 largest of one
         // row of 4096 scores, what a language model samples from, took 1.8 ms on an RTX 4090, 3.5 ms
         // on an RTX 4060 and 18 ms with ROCm on a Radeon 8060S. The positions are read on the host
-        // afterwards in any case, so up to a million numbers (8 ms of selecting there) go to the host.
-        // On Metal reduce() works on the host itself, so everything does.
+        // afterwards in any case, and the host selects at a nanosecond a number, so up to four million
+        // numbers (a few milliseconds to bring over and go through) go to the host. On Metal reduce()
+        // works on the host itself, so everything does.
 #ifdef APPLE_SILICON
         const bool on_host = true;
 #else
-        const bool on_host = (axis == 0 ? m.num_col() : m.num_row()) * n <= 1000000;
+        const bool on_host = (axis == 0 ? m.num_col() : m.num_row()) * n <= 4000000;
 #endif
         if (on_host) {
             auto [values, positions] = topk_axis(host(m), k, axis, largest);
             return {to_device<D>(std::move(values)), to_device<D>(std::move(positions))};
         }
     }
-    // k passes over each group, on the device or (a small k) on the CPU. The selection overwrites
-    // what it has taken, so it runs on a copy; with the sign flipped, the smallest values are the largest
+    // On the device: k passes over each group. The selection overwrites what it has taken, so it
+    // runs on a copy; with the sign flipped, the smallest values are the largest
     const float sign = largest ? 1.0f : -1.0f;
     Matrix<D> work = m * sign;
     // each group gets 2k results: the values, then the positions
