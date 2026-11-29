@@ -113,9 +113,10 @@ jobs:
   # cuDNN from NVIDIA's pip package: it has the headers and the DLL, and python/tools/cudnn_import_lib.py
   # writes the import library the linker wants. Built with Ninja from a Visual Studio prompt, as nvcc
   # needs cl.exe on PATH. The wheel carries no CUDA DLL: juzhen/__init__.py finds NVIDIA's pip packages.
+  # On windows-2022 for its Visual Studio 2022: CUDA 12 refuses the Visual Studio 2026 of windows-latest.
   cuda-windows:
     name: windows, CUDA 12
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
         with:
@@ -169,9 +170,11 @@ jobs:
   # them): the wheels are tested by hand on a machine with a Radeon before a release.
   # Python 3.11 to 3.13: AMD's own PyTorch for Windows is for 3.12 only, and each build compiles the
   # kernels for seven GPU families.
+  # On windows-2022 for its Visual Studio 2022: with the <cmath> of Visual Studio 2026 (windows-latest)
+  # the HIP headers of AMD's clang do not compile.
   rocm-windows:
     name: windows, ROCm 7
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
         with:
