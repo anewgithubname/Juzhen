@@ -401,6 +401,8 @@ for epoch in range(5):
 
 已改写的 demo：`cnn_mnist.py`、`rectified_flow.py`、`transformer_charlm.py`、`knn.py`（另有 `fit_sin.py`）。终端界面（FTXUI）换成打印。还没改写：两个离散扩散、TinyStories、word2vec、tsfm、arithmetic、CIFAR rectified flow，以及 6 个网页版。
 
+（2026-11-29 更新：上面列的现在都有了 Python 版本，每个 C++ demo 一个，网页版的计算部分也在内；TinyStories 是 `python/examples/tinystories.py`，和 C++ 的逐位比较在 `python/benchmarks/tinystories_vs_cpp.md`。写的过程中发现接口缺的东西，以及各配置上的运行情况，记在 `misc/gpu_wheels_and_config_tests.md` 的第 7、8 节。）
+
 发现的问题：
 - 默认初始化（权重 N(0, 0.001²)，和 C++ 一样）对深的 ReLU 网络太小：rectified flow 的 4 层网络输出几乎恒为零，能不能训练起来看运气（4090 上卡住，ROCm 上碰巧能训练）。`rectified_flow.py` 改用 He 初始化。C++ 的 `demo_rectified` 用同样的默认初始化，也有这个风险。
 - C++ 的 `demo_transformer.cu` 和 `demo_rectified.cu` 只为 CUDA 和 Metal 选 GPU 类型，ROCm 构建下其实跑在 CPU 上。Python 版没有这个问题。

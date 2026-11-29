@@ -41,6 +41,9 @@ print(model.evaluate(X_test, Y_test))
 - Matrices live in Juzhen's memory pool, on the CPU or with `device="gpu"` on the
   GPU backend of the build. Converting to or from numpy copies.
 - Reading values (`.numpy()`, `.item()`, `print`) waits for the GPU.
+- On the CPU, matrix products use one thread per core (on Windows and Linux,
+  where they come from OpenBLAS); `OPENBLAS_NUM_THREADS` set before the import
+  gives another number. Elementwise operations run on one thread.
 - Comparisons work element by element and give a matrix of 1s and 0s:
   `(A > 0) * A`, `jz.mean(A == B)`. A numpy array has to be made a matrix
   first (`jz.array(y)`); for the accuracy of a classifier use
