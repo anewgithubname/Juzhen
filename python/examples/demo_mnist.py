@@ -10,6 +10,8 @@ import time
 import juzhen as jz
 from juzhen import nn, optim
 
+import _data
+
 parser = argparse.ArgumentParser()
 parser.add_argument("--device", default="gpu" if jz.has_gpu() else "cpu")
 parser.add_argument("--steps", type=int, default=10000)
@@ -21,7 +23,7 @@ jz.manual_seed(args.seed)
 t0 = time.perf_counter()
 
 k, batch = 10, 32
-X, Y, XT, YT = jz.datasets.mnist()        # one sample per row, Y one-hot
+X, Y, XT, YT = jz.datasets.mnist(_data.mnist())        # one sample per row, Y one-hot
 num_batches = X.shape[0] // batch
 XT, YT = XT.to(device), YT.to(device)     # the test set goes to the device once
 

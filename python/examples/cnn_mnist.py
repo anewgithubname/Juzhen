@@ -19,6 +19,8 @@ import numpy as np
 import juzhen as jz
 from juzhen import nn, optim
 
+import _data
+
 parser = argparse.ArgumentParser()
 parser.add_argument("--device", default="gpu" if jz.has_gpu() else "cpu")
 parser.add_argument("--epochs", type=int, default=10)
@@ -30,7 +32,7 @@ jz.manual_seed(args.seed)
 start = time.perf_counter()
 
 batch, classes = 64, 10
-X, Y, X_test, Y_test = jz.datasets.mnist()   # pixels in [0, 1], labels one-hot
+X, Y, X_test, Y_test = jz.datasets.mnist(_data.mnist())   # pixels in [0, 1], labels one-hot
 steps_per_epoch = X.shape[0] // batch
 test_batches = X_test.shape[0] // batch
 

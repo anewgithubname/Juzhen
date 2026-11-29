@@ -15,6 +15,8 @@ import numpy as np
 
 import juzhen as jz
 
+import _data
+
 parser = argparse.ArgumentParser()
 parser.add_argument("--device", default="gpu" if jz.has_gpu() else "cpu")
 parser.add_argument("--k", type=int, default=7)
@@ -24,7 +26,7 @@ device = args.device
 
 print("K-Nearest Neighbour Prediction for MNIST Dataset:")
 start = time.perf_counter()
-X, Y, X_test, Y_test = jz.datasets.mnist()
+X, Y, X_test, Y_test = jz.datasets.mnist(_data.mnist())
 labels, test_labels = jz.argmax(Y), jz.argmax(Y_test)      # class numbers from one-hot rows
 X = X.to(device)
 print(f"X: {X.shape}, X_test: {X_test.shape}  (loaded in {time.perf_counter() - start:.1f} s)")

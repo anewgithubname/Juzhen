@@ -66,6 +66,22 @@ def fetch(url, path, size):
     return path
 
 
+def mnist(download=True):
+    """The folder with MNIST for jz.datasets.mnist(path), or None if it is not there.
+
+    A package installed with pip has no MNIST files (a build from the source
+    tree finds its own). The archive is the one of the Juzhen repository.
+    """
+    path = os.path.join(folder(), "MNIST")
+    if os.path.exists(os.path.join(path, "train_x.matrix")) or os.path.exists(os.path.join(path, "dataset.zip")):
+        return path
+    if not download:
+        return None
+    fetch("https://github.com/anewgithubname/Juzhen/raw/main/datasets/MNIST/dataset.zip",
+          os.path.join(path, "dataset.zip"), 17_077_106)
+    return path
+
+
 def text8(download=True):
     """The path of text8 (the first 100 MB of cleaned English Wikipedia), or None if it is not there."""
     import zipfile
