@@ -173,6 +173,27 @@ The scripts in `examples/` run on the GPU when the build has one; `--device cpu`
 | `rectified_flow.py` | a generative flow; `hstack`, Euler sampling | `demo_rectified.cu` |
 | `transformer_charlm.py` | a character transformer LM on token ids: `Embedding`, `PositionEmbedding`, a tied output, `copy(batch_size=1)` for generation | `demo_transformer.cu` (one-hot), `demo_llm_tokens.cu` |
 | `knn.py` | k nearest neighbours with `topk` | `knn.cu` |
+| `demo.py` | a tour with timings: stacking, slicing, an iteration for a matrix inverse, density-ratio estimation | `demo.cu` |
+| `demo_gemm.py` | a benchmark of the matrix product | `demo_gemm.cu` |
+| `pagerank.py` | PageRank by power iteration | `pagerank.cu` |
+| `demo_training.py` | the shortest training loop: one `Linear` layer | `demo_training.cu` |
+| `helloworld_nn.py` | a small network for regression | `helloworld_nn.cu` |
+| `demo_classification.py` | two classes, a wide network, labels as class numbers | `demo_classification.cu` |
+| `demo_llm_tokens.py` | a very small token model: gradient accumulation, `clip_grad_norm`, checkpoints | `demo_llm_tokens.cu` |
+| `demo_zeroflow.py` | a rectified flow between 2-D toy distributions whose velocity vanishes at t = 0.5 when they are equal | `demo_zeroflow_web.cu` (without the page) |
+| `demo_arithmetic.py` | a transformer learns to add, digit by digit; scored on unseen sums | `demo_arithmetic.cu` |
+| `demo_discretediffusion.py` | a masked discrete diffusion model on characters: a bidirectional transformer, `masked_softmax_cross_entropy`, generation by unmasking | `demo_discretediffusion.cu`, `demo_discretediffusion_web.cu` |
+| `demo_diffusion_tinystories.py` | the same on TinyStories word pieces | `demo_diffusion_tinystories.cu` |
+| `demo_word2vec.py` | word2vec with hand-written gradients, matrix operations only | `demo_word2vec.cu` |
+| `demo_cnn_rectified.py`, `sample_cnn_rectified.py` | the CIFAR-10 image generator of the notebook as scripts: train, save, draw samples for FID | `demo_cnn_rectified.cu`, `sample_cnn_rectified.cu` |
+| `demo_tsfm.py` | a time-series forecaster in the style of TimesFM: patches, quantiles, a pinball loss written with matrix operations | `tsfm/demo_tsfm.cu` |
+
+Every `demo_` script takes `--device cpu|gpu` and `--steps N` and is short by
+default: about a minute on a CPU, enough to see it learn. Its first lines say
+how to run the full version of the C++ demo. The scripts that need a public
+data set (text8, CIFAR-10, TinyStories) download it on first use into
+`datasets/`. `demo_mnist_web.cu` and `demo_transformer_web.cu` are web pages
+around `demo_mnist.py` and `transformer_charlm.py`.
 
 See `misc/python_interface_plan.md` for the design.
 
