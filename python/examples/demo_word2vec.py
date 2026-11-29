@@ -24,9 +24,10 @@ as the C++ demo does: W_in -= onehot(center)^T dVc * lr / B.
 
 The corpus is datasets/text8 (downloaded on first use, 31 MB; 17 million
 words). The default run is short (a vocabulary of 10000 words from the
-first 20 MB, 1500 steps: a few minutes on a CPU) and gives rough vectors
-only: the loss falls, the neighbours of frequent words begin to make sense,
-the analogies do not work yet. The run of the C++ demo is
+first 20 MB, 1500 steps: a minute or two on a CPU) and only a beginning:
+the loss falls and the numerals find each other (three -> seven two eight
+...), but most neighbours are still noise and the analogies fail. The run
+of the C++ demo is
 
     python demo_word2vec.py --vocab 30000 --dim 200 --megabytes 0 --steps 300000
 
