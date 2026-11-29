@@ -28,6 +28,7 @@
 #include <memory>
 #include <type_traits>
 #include <streambuf>
+#include <vector>
 
 #include "../../cpp/juzhen.hpp"
 #include "../../ml/checkpoint.hpp"
@@ -782,8 +783,17 @@ Matrix<D> abs_of(const Matrix<D> &m) {
     return elemwise([] __GPU_CPU__(float x) { return fabsf(x); }, m);
 }
 
+// What topk's reduce() gives, each group's k values followed by its k positions, as two matrices.
+template <class D>
+std::tuple<Matrix<D>, Matrix<D>> values_and_positions(const Matrix<D> &both, int k, int axis) {
+    if (axis == 0)
+        return {take_block(both, 0, k, 0, both.num_col()), take_block(both, k, 2 * k, 0, both.num_col())};
+    return {take_block(both, 0, both.num_row(), 0, k), take_block(both, 0, both.num_row(), k, 2 * k)};
+}
+
 // The k largest (or smallest) values along an axis, in order, and their
-// positions (as floats). NaNs are skipped.
+// positions (as floats). NaNs are skipped; of equal numbers the one at the
+// lower position comes first.
 template <class D>
 std::tuple<Matrix<D>, Matrix<D>> topk_axis(const Matrix<D> &m, int k, int axis, bool largest) {
     check_axis(axis);
@@ -791,12 +801,78 @@ std::tuple<Matrix<D>, Matrix<D>> topk_axis(const Matrix<D> &m, int k, int axis, 
     if (k < 1 || (size_t)k > n)
         throw std::invalid_argument("k must be between 1 and " + std::to_string(n) + ", got " +
                                     std::to_string(k));
-    // the selection overwrites what it has taken, so it runs on a copy; with
-    // the sign flipped, the smallest values are the largest
+    if constexpr (std::is_same_v<D, float>) {
+        // On the CPU, one pass over each group that keeps the k best so far in order, in the group's
+        // place in the result. Nearly every number is turned away by one comparison with the last of
+        // them, so the time hardly depends on k: about a nanosecond a number.
+        if (k <= 64)
+            return values_and_positions(reduce([k, largest](float *v, float *out, int len, int) {
+                int found = 0;
+                for (int j = 0; j < len; ++j) {
+                    const float x = v[j];
+                    if (x != x) continue;
+                    if (found == k && !(largest ? x > out[k - 1] : x < out[k - 1])) continue;
+                    // a place opens at the end; the numbers x beats move up, equal ones stay in front
+                    int i = found < k ? found++ : k - 1;
+                    for (; i > 0 && (largest ? x > out[i - 1] : x < out[i - 1]); --i) {
+                        out[i] = out[i - 1];
+                        out[k + i] = out[k + i - 1];
+                    }
+                    out[i] = x;
+                    out[k + i] = (float)j;
+                }
+                for (int i = found; i < k; ++i) {
+                    out[i] = NAN;
+                    out[k + i] = -1.0f;
+                }
+            }, m, axis, 2 * k), k, axis);
+        // For a large k keeping that order would cost too much: the group's numbers with their
+        // positions, the k best moved to the front (linear in the size of the group) and sorted.
+        {
+            std::vector<std::pair<float, int>> numbers;
+            numbers.reserve(n);
+            return values_and_positions(reduce([&numbers, k, largest](float *v, float *out, int len, int) {
+                numbers.clear();
+                for (int j = 0; j < len; ++j)
+                    if (v[j] == v[j]) numbers.emplace_back(v[j], j);
+                const auto better = [largest](const std::pair<float, int> &a, const std::pair<float, int> &b) {
+                    return a.first != b.first ? (largest ? a.first > b.first : a.first < b.first)
+                                              : a.second < b.second;
+                };
+                const int found = std::min(k, (int)numbers.size());
+                if (found < (int)numbers.size())
+                    std::nth_element(numbers.begin(), numbers.begin() + found, numbers.end(), better);
+                std::sort(numbers.begin(), numbers.begin() + found, better);
+                for (int i = 0; i < k; ++i) {
+                    out[i] = i < found ? numbers[i].first : NAN;
+                    out[k + i] = i < found ? (float)numbers[i].second : -1.0f;
+                }
+            }, m, axis, 2 * k), k, axis);
+        }
+    } else {
+        // On a GPU each group is one thread that goes through its numbers k times. That is right for
+        // the 2000 rows of a nearest-neighbour search and slow for a few rows: the 40 largest of one
+        // row of 4096 scores, what a language model samples from, took 1.8 ms on an RTX 4090, 3.5 ms
+        // on an RTX 4060 and 18 ms with ROCm on a Radeon 8060S. The positions are read on the host
+        // afterwards in any case, and the host selects at a nanosecond a number, so up to four million
+        // numbers (a few milliseconds to bring over and go through) go to the host. On Metal reduce()
+        // works on the host itself, so everything does.
+#ifdef APPLE_SILICON
+        const bool on_host = true;
+#else
+        const bool on_host = (axis == 0 ? m.num_col() : m.num_row()) * n <= 4000000;
+#endif
+        if (on_host) {
+            auto [values, positions] = topk_axis(host(m), k, axis, largest);
+            return {to_device<D>(std::move(values)), to_device<D>(std::move(positions))};
+        }
+    }
+    // On the device: k passes over each group. The selection overwrites what it has taken, so it
+    // runs on a copy; with the sign flipped, the smallest values are the largest
     const float sign = largest ? 1.0f : -1.0f;
     Matrix<D> work = m * sign;
     // each group gets 2k results: the values, then the positions
-    Matrix<D> both = reduce([=] __GPU_CPU__(float *v, float *out, int len, int) {
+    return values_and_positions(reduce([=] __GPU_CPU__(float *v, float *out, int len, int) {
         for (int i = 0; i < k; ++i) {
             int best = -1;
             float best_value = 0;  // kept in a register, not reread from v
@@ -811,10 +887,7 @@ std::tuple<Matrix<D>, Matrix<D>> topk_axis(const Matrix<D> &m, int k, int axis, 
             out[k + i] = (float)best;
             if (best >= 0) v[best] = NAN;
         }
-    }, work, axis, 2 * k);
-    if (axis == 0)
-        return {take_block(both, 0, k, 0, both.num_col()), take_block(both, k, 2 * k, 0, both.num_col())};
-    return {take_block(both, 0, both.num_row(), 0, k), take_block(both, 0, both.num_row(), k, 2 * k)};
+    }, work, axis, 2 * k), k, axis);
 }
 
 // m arranged so that the groups of an axis are its columns (no copy)
@@ -1559,6 +1632,34 @@ void bind(nb::module_ &top, nb::module_ &sub) {
     bind_training<D>(sub);
 }
 
+// The number of threads of OpenBLAS, which juzhen/__init__.py lowers to one per core. Windows always
+// links the OpenBLAS of the repository. On Linux the BLAS may be another one (a build from source), so
+// the two functions are weak there and absent ones leave the count alone. Accelerate (macOS) and the
+// built-in kernels (BLAS_FREE) have nothing to set.
+#if defined(_WIN32) && !defined(JUZHEN_NO_BLAS)
+#define JZ_OPENBLAS_THREADS true
+#elif defined(__linux__) && !defined(JUZHEN_NO_BLAS)
+extern "C" void openblas_set_num_threads(int) __attribute__((weak));
+extern "C" int openblas_get_num_threads(void) __attribute__((weak));
+#define JZ_OPENBLAS_THREADS (openblas_set_num_threads != nullptr && openblas_get_num_threads != nullptr)
+#endif
+
+// the threads the BLAS uses, 0 when that is not known here
+int blas_threads() {
+#ifdef JZ_OPENBLAS_THREADS
+    if (JZ_OPENBLAS_THREADS) return openblas_get_num_threads();
+#endif
+    return 0;
+}
+
+// use at most n threads; returns the number in use afterwards (0: unknown)
+int limit_blas_threads(int n) {
+#ifdef JZ_OPENBLAS_THREADS
+    if (JZ_OPENBLAS_THREADS && n >= 1 && n < openblas_get_num_threads()) openblas_set_num_threads(n);
+#endif
+    return blas_threads();
+}
+
 }  // namespace jzpy
 
 using namespace jzpy;
@@ -1603,6 +1704,8 @@ NB_MODULE(_core, m) {
     m.def("manual_seed", &manual_seed, "seed"_a);
     m.def("synchronize", &synchronize, "Wait until the GPU has finished all queued work.");
     m.def("empty_cache", &Juzhen::release_cached, "Free the pooled memory no matrix is using.");
+    m.def("blas_threads", &blas_threads, "The threads of the CPU's BLAS (0: not known in this build).");
+    m.def("limit_blas_threads", &limit_blas_threads, "n"_a, "Use at most n threads in the CPU's BLAS.");
     m.def("attach_streams", &attach_streams);
     m.def("detach_streams", &detach_streams);
 }

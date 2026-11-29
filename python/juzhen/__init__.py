@@ -32,21 +32,98 @@ import abc
 import atexit
 import math
 import os
+import struct
+import sys
 
 import numpy as np
 
 if os.name == "nt":
     # Windows does not search PATH for an extension's DLLs: add the GPU
     # runtime's folder recorded at build time (OpenBLAS sits next to _core).
-    from ._build_config import backend_dll_dirs
+    # A wheel from PyPI finds the GPU libraries in the vendor's pip packages
+    # instead: NVIDIA's nvidia-*-cu12, AMD's rocm-sdk-*. An installed toolkit
+    # is not looked for: a CUDA toolkit has no cuDNN, and the hipBLAS DLL of
+    # AMD's HIP SDK has another name than the one of the pip packages.
+    from . import _build_config
 
-    for _dir in backend_dll_dirs:
+    _dirs = list(_build_config.backend_dll_dirs)
+    _site = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _packages = []
+    if getattr(_build_config, "nvidia_packages", False):
+        _packages = [os.path.join(_site, "nvidia", _name, "bin")
+                     for _name in ("cuda_runtime", "cublas", "curand", "cudnn", "cuda_nvrtc")]
+    elif getattr(_build_config, "rocm_packages", False):
+        _packages = [os.path.join(_site, _name, "bin") for _name in ("_rocm_sdk_core", "_rocm_sdk_libraries_custom")]
+    _packages = [_dir for _dir in _packages if os.path.isdir(_dir)]
+    if _packages:
+        # Some of these libraries load their parts by name when first used
+        # (cuDNN at the first convolution, HIP its kernel compiler), and that
+        # search goes through PATH, not the folders added below.
+        _dirs += _packages
+        os.environ["PATH"] = os.pathsep.join(_packages + [os.environ.get("PATH", "")])
+    for _dir in _dirs:
         if os.path.isdir(_dir):
             os.add_dll_directory(_dir)
 
-from . import _core
-from . import _compile
-from ._compile import CompileError, compile  # noqa: A004 - jz.compile, as torch.compile
+try:
+    from . import _core
+except ImportError as _error:
+    if os.name == "nt" and getattr(_build_config, "rocm_packages", False):
+        raise ImportError(
+            f"{_error}\n\nThis is the ROCm build of Juzhen (pyjuzhen-rocm7): it needs AMD's ROCm 7 libraries "
+            "in this Python environment, and did not find them. Install them as AMD describes for PyTorch on "
+            "Windows: the pip packages rocm-sdk-core and rocm-sdk-libraries-custom (7.2) from repo.radeon.com. "
+            "AMD's HIP SDK installer is not enough. Without an AMD card, install pyjuzhen instead.") from None
+    if os.name == "nt" and getattr(_build_config, "nvidia_packages", False):
+        raise ImportError(
+            f"{_error}\n\nThis is the CUDA build of Juzhen (pyjuzhen-cu12): it needs NVIDIA's CUDA 12 libraries "
+            "in this Python environment, and did not find all of them. They are its requirements, so pip "
+            "normally installs them with it: pip install nvidia-cuda-runtime-cu12 nvidia-cublas-cu12 "
+            "nvidia-curand-cu12 nvidia-cudnn-cu12") from None
+    raise
+
+
+def _physical_cores():
+    """The cores this process may use, two threads of one core counted once; None when it cannot be told."""
+    try:
+        if sys.platform.startswith("linux"):
+            cores = set()
+            for cpu in os.sched_getaffinity(0):
+                with open(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list") as f:
+                    cores.add(f.read().strip())
+            return len(cores) or None
+        if os.name == "nt":
+            import ctypes
+            kernel = ctypes.WinDLL("kernel32")
+            size = ctypes.c_ulong(0)
+            kernel.GetLogicalProcessorInformationEx(0, None, ctypes.byref(size))  # 0: one record for each core
+            records = ctypes.create_string_buffer(size.value)
+            if not kernel.GetLogicalProcessorInformationEx(0, records, ctypes.byref(size)):
+                return None
+            cores = offset = 0
+            while offset + 8 <= size.value:
+                relationship, length = struct.unpack_from("II", records, offset)
+                if length < 8:
+                    return None
+                cores += relationship == 0
+                offset += length
+            return cores or None
+    except (OSError, ValueError, AttributeError, struct.error):
+        pass
+    return None
+
+
+# OpenBLAS starts one thread for every logical CPU. Two threads on one core get in each other's way in the
+# small and medium products that make up most programs (a 20000 x 200 matrix times a vector on 8 cores with
+# 16 threads: 0.61 ms, with 8 threads: 0.39 ms; large products take the same time), so the default here is
+# one thread per core, as in PyTorch. A count the user set (OPENBLAS_NUM_THREADS, OMP_NUM_THREADS) is kept.
+if not any(os.environ.get(_name) for _name in ("OPENBLAS_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS")):
+    _cores = _physical_cores()
+    if _cores:
+        _core.limit_blas_threads(_cores)
+
+from . import _compile  # noqa: E402
+from ._compile import CompileError, compile  # noqa: A004, E402 - jz.compile, as torch.compile
 
 __all__ = [
     "compile", "CompileError", "Matrix", "array", "zeros", "ones", "randn", "rand", "zeros_like", "ones_like",

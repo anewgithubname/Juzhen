@@ -193,8 +193,10 @@ class TestFunctions:
         close(jz.abs(A), np.abs(a))
 
     @pytest.mark.parametrize("largest", [True, False])
-    def test_topk(self, device, rng, largest):
-        a, A = pair(rng, device, (6, 9))
+    # CUDA and ROCm select up to four million numbers on the host and more (the last shape) on the device
+    @pytest.mark.parametrize("shape", [(1, 9), (6, 9), (20, 9), (1300, 3100)])
+    def test_topk(self, device, rng, largest, shape):
+        a, A = pair(rng, device, shape)
         order = np.argsort(-a if largest else a, axis=1, kind="stable")[:, :4]
         values, positions = jz.topk(A, 4, largest=largest)
         assert positions.tolist() == order.tolist()
@@ -202,9 +204,28 @@ class TestFunctions:
         values, positions = jz.topk(A.T, 4, axis=0, largest=largest)
         assert positions.tolist() == order.T.tolist()
         close(values, np.take_along_axis(a, order, 1).T)
-        assert A.numpy() == pytest.approx(a)  # the input is left alone
+        np.testing.assert_array_equal(A.numpy(), a)  # the input is left alone
         with pytest.raises(ValueError, match="k must be"):
-            jz.topk(A, 10)
+            jz.topk(A, shape[1] + 1)
+
+    @pytest.mark.parametrize("largest", [True, False])
+    def test_topk_ties_and_missing_numbers(self, device, largest):
+        # equal numbers in the order of their positions, NaN left out, and a group with fewer than k
+        # numbers filled up with NaN and position -1: on the host and (the wide matrix) on the device
+        rng = np.random.default_rng(5)
+        for shape, ks in (((7, 100), (5, 70)), ((1300, 3100), (5,))):  # the CPU selects differently above k = 64
+            a = rng.integers(0, 4, shape).astype(np.float32)        # many ties
+            a[rng.random(shape) < 0.3] = np.nan
+            a[0, 3:] = np.nan                                       # three numbers in the first row
+            a[1] = np.nan                                           # none in the second
+            key = np.where(np.isnan(a), np.inf, -a if largest else a)
+            for k in ks:
+                values, positions = jz.topk(jz.array(a, device=device), k, largest=largest)
+                order = np.argsort(key, axis=1, kind="stable")[:, :k]
+                expected = np.take_along_axis(a, order, 1)
+                missing = np.isnan(expected)
+                assert positions.tolist() == np.where(missing, -1, order).tolist()
+                np.testing.assert_array_equal(values.numpy(), expected)
 
     def test_softmax_logsumexp(self, device, rng):
         a, A = pair(rng, device, (4, 6))
@@ -258,6 +279,29 @@ class TestDevices:
         assert A.to(device) is A
         close(A.to("cpu"), a)
         assert A.to("cpu").device == "cpu"
+
+    def test_blas_threads(self):
+        # one thread per core by default, and a number the user set is kept: asked in new processes,
+        # because the count is settled when the module is imported
+        def asked(**variables):
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("OPENBLAS_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS")}
+            env.update(variables)
+            code = ("import json, os, juzhen as jz; A = jz.ones(300, 300); s = float(jz.sum(A @ A)); "
+                    "print('ANSWER ' + json.dumps([jz._core.blas_threads(), jz._physical_cores(), os.cpu_count(), s]))")
+            out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+            assert out.returncode == 0, out.stderr
+            return json.loads(next(line for line in out.stdout.splitlines() if line.startswith("ANSWER "))[7:])
+
+        threads, cores, logical, total = asked()
+        assert total == 300.0 ** 3
+        if threads == 0:
+            pytest.skip("the BLAS of this build does not say how many threads it uses")
+        assert 1 <= threads <= logical
+        if cores:
+            assert threads <= cores
+        limited, _, _, total = asked(OPENBLAS_NUM_THREADS="1")
+        assert limited == 1 and total == 300.0 ** 3
 
     @pytest.mark.skipif(jz.backend() not in ("cuda", "rocm"), reason="needs a build with CUDA or ROCm")
     def test_a_gpu_build_without_its_gpu(self):
@@ -409,6 +453,29 @@ def plain(a, device):
 
 class TestStorageOrders:
     """A matrix from numpy is stored row by row, one made by juzhen column by column; every pairing must agree."""
+
+    @pytest.mark.parametrize("rows, inner, cols", [(3, 9000, 5), (1, 5000, 1), (7, 4096, 1), (1, 4096, 6),
+                                                   (130, 4200, 2), (16, 20000, 32)])
+    def test_products_with_a_long_inner_dimension(self, device, rng, rows, inner, cols):
+        # many samples of few features: X.T @ X, X.T @ r. On Metal these leave the GPU for the BLAS of
+        # the host (cpp/mpsmatrix.cpp, long_inner), reading each buffer in the storage it has
+        a = rng.standard_normal((inner, rows)).astype(np.float32)
+        b = rng.standard_normal((inner, cols)).astype(np.float32)
+        expected = (a.T.astype(np.float64) @ b.astype(np.float64)).astype(np.float32)
+        tall = {"from numpy": lambda x: jz.array(x, device=device), "plain": lambda x: plain(x, device)}
+        for name_a, make_a in tall.items():
+            for name_b, make_b in tall.items():
+                A, B = make_a(a), make_b(b)
+                wide = make_a(np.ascontiguousarray(a.T))          # rows x inner from the start
+                for C in (A.T @ B, wide @ B, (B.T @ A).T, (B.T @ wide.T).T):
+                    assert C.shape == (rows, cols), (name_a, name_b)
+                    np.testing.assert_allclose(C.numpy(), expected, rtol=2e-4, atol=2e-3, err_msg=f"{name_a}, {name_b}")
+        # the result can be used on the device straight away, and the operands are unchanged
+        A, B = jz.array(a, device=device), jz.array(b, device=device)
+        C = A.T @ B
+        np.testing.assert_allclose((C + C).numpy(), 2 * expected, rtol=2e-4, atol=4e-3)
+        close(A, a)
+        close(B, b)
 
     @pytest.mark.parametrize("shape", [(1, 1), (1, 9), (7, 1), (37, 53), (70, 70)])
     def test_elementwise_in_every_pairing(self, device, rng, shape):

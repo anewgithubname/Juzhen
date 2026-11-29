@@ -13,7 +13,7 @@ option(NVIDIA_CUDA "Build with NVIDIA CUDA backend" ON)
 option(ROCM_HIP "Build with AMD ROCm/HIP backend (scaffold)" OFF)
 option(APPLE_SILICON "Build with Apple Silicon backend" OFF)
 option(BLAS_FREE "Build without an external BLAS; CPU gemm/gemv use the handwritten kernels in cpp/cpulinalg.hpp" OFF)
-set(ROCM_OFFLOAD_ARCH "" CACHE STRING "ROCm offload architecture, e.g. gfx1151")
+set(ROCM_OFFLOAD_ARCH "" CACHE STRING "ROCm offload architecture, e.g. gfx1151; several with commas, gfx1100,gfx1151")
 # Build the Python module in python/ instead of the tests and examples.
 option(JUZHEN_PYTHON "Build the Python module instead of the tests and examples" OFF)
 set(JUZHEN_BLAS_LIBRARY "" CACHE FILEPATH "Linux and macOS: link this BLAS library instead of the one CMake finds")
@@ -51,6 +51,14 @@ if(NVIDIA_CUDA)
 
     set(CMAKE_CUDA_STANDARD 20)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    if(MSVC)
+        # spdlog's formatting library refuses to compile on Windows unless string
+        # literals are UTF-8. MSVC gets /utf-8 for that, but nvcc's own front end
+        # reads the files first and has no such switch, so the check is turned
+        # off for the files nvcc compiles (MSVC still gets /utf-8 for them).
+        add_compile_options($<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>)
+        add_compile_definitions($<$<COMPILE_LANGUAGE:CUDA>:FMT_UNICODE=0>)
+    endif()
 
 elseif(ROCM_HIP)
     message("BUILD WITH ROCM/HIP SUPPORT! (scaffold)")

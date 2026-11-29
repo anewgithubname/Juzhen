@@ -1,12 +1,15 @@
 # Builds the wheels of the Python package (python/) and tests each one in a clean environment:
 # Windows and Linux for the CPU, macOS on Apple silicon for the CPU and Metal. The settings are in
 # python/pyproject.toml under [tool.cibuildwheel]. The wheels are kept as artifacts of the run.
+# Three more jobs build the same module for a GPU: CUDA on Linux and on Windows (the project
+# pyjuzhen-cu12) and ROCm on Windows (pyjuzhen-rocm7).
 #
 # A tag that starts with v (v0.1.1) also uploads them to PyPI, once every job has built and passed: the
 # wheels above as the project pyjuzhen, the CUDA wheels as the project pyjuzhen-cu12. The uploads use
 # PyPI's trusted publishing: PyPI knows this repository, this file and the environment "pypi" for both
 # projects, so no password or token is stored anywhere. The tag has to be the version in
-# python/pyproject.toml, which the two projects share.
+# python/pyproject.toml, which the projects share. The ROCm wheels are built and kept as artifacts but not
+# uploaded: there is no project pyjuzhen-rocm7 on PyPI yet.
 name: wheels
 
 on:
@@ -106,6 +109,115 @@ jobs:
           path: wheelhouse/*.whl
           if-no-files-found: error
 
+  # The same project for Windows. The compiler comes from NVIDIA's installer (nvcc is in no pip package),
+  # cuDNN from NVIDIA's pip package: it has the headers and the DLL, and python/tools/cudnn_import_lib.py
+  # writes the import library the linker wants. Built with Ninja from a Visual Studio prompt, as nvcc
+  # needs cl.exe on PATH. The wheel carries no CUDA DLL: juzhen/__init__.py finds NVIDIA's pip packages.
+  # On windows-2022 for its Visual Studio 2022: CUDA 12 refuses the Visual Studio 2026 of windows-latest.
+  cuda-windows:
+    name: windows, CUDA 12
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true  # external/spdlog
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Turn the project into pyjuzhen-cu12
+        run: python python/tools/cuda_variant.py
+      - name: Install the compiler and the headers of CUDA 12.9, and cuDNN 9
+        shell: cmd
+        run: |
+          curl.exe -fsSL -o "%RUNNER_TEMP%\cuda.exe" https://developer.download.nvidia.com/compute/cuda/12.9.1/network_installers/cuda_12.9.1_windows_network.exe || exit /b 1
+          "%RUNNER_TEMP%\cuda.exe" -s nvcc_12.9 cudart_12.9 thrust_12.9 cublas_12.9 cublas_dev_12.9 curand_12.9 curand_dev_12.9 || exit /b 1
+          dir "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\bin\nvcc.exe" || exit /b 1
+          python -m pip install --no-deps --target C:\cudnn nvidia-cudnn-cu12 || exit /b 1
+      - name: Install cibuildwheel
+        run: python -m pip install "cibuildwheel>=4.3,<5"
+      - name: Build the wheels and test their CPU half
+        shell: cmd
+        env:
+          CUDA_PATH: C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9
+          CIBW_ENVIRONMENT_WINDOWS: JUZHEN_TEST_DEVICES=cpu CMAKE_GENERATOR=Ninja
+          CIBW_CONFIG_SETTINGS_WINDOWS: >-
+            cmake.define.CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+            cmake.define.CUDNN_INCLUDE_DIR=C:/cudnn/nvidia/cudnn/include
+            cmake.define.CUDNN_LIBRARY=C:/cudnnlib/cudnn.lib
+          # every test environment downloads NVIDIA's libraries: the oldest and the newest Python
+          CIBW_TEST_SKIP: "cp310-* cp311-* cp312-* cp313-* cp314-*"
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          set "PATH=%CUDA_PATH%\bin;%PATH%"
+          python python\tools\cudnn_import_lib.py C:\cudnn\nvidia\cudnn C:\cudnnlib || exit /b 1
+          python -m cibuildwheel python --output-dir wheelhouse || exit /b 1
+      - name: Check the metadata and the description PyPI will show
+        run: |
+          python -m pip install twine
+          python -m twine check --strict wheelhouse/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cu12-wheels-windows
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  # The ROCm wheels for AMD cards on Windows, the project pyjuzhen-rocm7 (python/tools/rocm_variant.py).
+  # AMD's pip packages from its own server are the whole toolkit: the compiler (clang), the headers and
+  # the import libraries. They go into C:\r: their file names are long, and a deeper folder passes the
+  # 260 characters Windows allows. The wheel carries no ROCm DLL and needs AMD's packages where it is
+  # installed, which is too much to download for a test here (and the module does not load without
+  # them): the wheels are tested by hand on a machine with a Radeon before a release.
+  # Python 3.11 to 3.13: AMD's own PyTorch for Windows is for 3.12 only, and each build compiles the
+  # kernels for seven GPU families.
+  # On windows-2022 for its Visual Studio 2022: with the <cmath> of Visual Studio 2026 (windows-latest)
+  # the HIP headers of AMD's clang do not compile.
+  rocm-windows:
+    name: windows, ROCm 7
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true  # external/spdlog
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Turn the project into pyjuzhen-rocm7
+        run: python python/tools/rocm_variant.py
+      - name: Install AMD's compiler and libraries (ROCm 7.2.1)
+        shell: cmd
+        run: |
+          python -m venv C:\r || exit /b 1
+          set "AMD=https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1"
+          C:\r\Scripts\python -m pip install --no-cache-dir %AMD%/rocm_sdk_core-7.2.1-py3-none-win_amd64.whl %AMD%/rocm_sdk_devel-7.2.1-py3-none-win_amd64.whl %AMD%/rocm_sdk_libraries_custom-7.2.1-py3-none-win_amd64.whl %AMD%/rocm-7.2.1.tar.gz || exit /b 1
+          rem the first call unpacks the development files into C:\r\Lib\site-packages\_rocm_sdk_devel
+          C:\r\Scripts\rocm-sdk path --root || exit /b 1
+      - name: Install cibuildwheel
+        run: python -m pip install "cibuildwheel>=4.3,<5"
+      - name: Build the wheels
+        shell: cmd
+        env:
+          CIBW_BUILD: "cp311-* cp312-* cp313-*"
+          CIBW_ENVIRONMENT_WINDOWS: CMAKE_GENERATOR=Ninja
+          CIBW_CONFIG_SETTINGS_WINDOWS: >-
+            cmake.define.CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+            cmake.define.CMAKE_CXX_COMPILER=C:/r/Lib/site-packages/_rocm_sdk_devel/lib/llvm/bin/clang++.exe
+            cmake.define.CMAKE_PREFIX_PATH=C:/r/Lib/site-packages/_rocm_sdk_devel/lib/cmake
+          CIBW_TEST_SKIP: "*"
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          python -m cibuildwheel python --output-dir wheelhouse || exit /b 1
+      - name: Check the metadata and the description PyPI will show
+        run: |
+          python -m pip install twine
+          python -m twine check --strict wheelhouse/*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rocm7-wheels-windows
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
   publish:
     name: publish to PyPI
     needs: [build, cuda]
@@ -134,7 +246,7 @@ jobs:
 
   publish-cuda:
     name: publish the CUDA wheels to PyPI
-    needs: [build, cuda]
+    needs: [build, cuda, cuda-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: pypi
