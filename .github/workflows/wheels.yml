@@ -154,7 +154,7 @@ jobs:
       - name: Check the metadata and the description PyPI will show
         run: |
           python -m pip install twine
-          python -m twine check --strict (Get-ChildItem wheelhouse\*.whl)
+          python -m twine check --strict wheelhouse/*.whl
       - uses: actions/upload-artifact@v4
         with:
           name: cu12-wheels-windows
@@ -208,7 +208,7 @@ jobs:
       - name: Check the metadata and the description PyPI will show
         run: |
           python -m pip install twine
-          python -m twine check --strict (Get-ChildItem wheelhouse\*.whl)
+          python -m twine check --strict wheelhouse/*.whl
       - uses: actions/upload-artifact@v4
         with:
           name: rocm7-wheels-windows
