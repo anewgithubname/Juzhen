@@ -44,6 +44,7 @@ def main():
     text = replace_once(text, 'NVIDIA_CUDA = "OFF"\n',
                         'NVIDIA_CUDA = "ON"\n'
                         'JUZHEN_NVIDIA_PACKAGES = "ON"\n'
+                        'JUZHEN_PROJECT_DIR = ""\n'
                         f'CMAKE_CUDA_ARCHITECTURES = "{ARCHITECTURES}"\n')
     path.write_bytes(text.replace("\n", ending).encode("utf-8"))
     print(f"{path}: now the project pyjuzhen-cu12")

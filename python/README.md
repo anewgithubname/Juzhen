@@ -11,7 +11,8 @@ No compiler is needed on Windows (x64), Linux (x64) and macOS on Apple silicon,
 with Python 3.9 to 3.15. The package is called `pyjuzhen`; the module is
 `juzhen`. It computes on the CPU, and on the GPU through Metal on a Mac.
 
-With an NVIDIA card on Linux, install the CUDA package instead:
+With an NVIDIA card on Linux or Windows (Windows from version 0.1.2), install
+the CUDA package instead:
 
 ```
 pip install pyjuzhen-cu12
@@ -21,7 +22,7 @@ It is the same module with `device="gpu"` on CUDA. It needs the NVIDIA driver
 and nothing else: pip brings the CUDA 12 libraries along as NVIDIA's own
 packages (about 1.4 GB). Install one of the two, not both: they are the same
 `juzhen` module. On a machine without the card it still imports and computes
-on the CPU. For CUDA on Windows or for ROCm, build from source (see Building).
+on the CPU. For an AMD card (ROCm) see Building.
 
 ```python
 import juzhen as jz
@@ -194,3 +195,14 @@ pytest python/tests
 ```
 
 On Windows build from a Visual Studio developer prompt (MSVC).
+
+For AMD cards on Windows the workflow also builds ROCm wheels, `pyjuzhen-rocm7`
+(kept with each run of the workflow; not on PyPI yet). They are the same module
+with `device="gpu"` on ROCm, for Radeon RX 7000 and RX 9000 cards and the
+Ryzen AI 300 and AI Max processors. Like the CUDA package they carry no GPU
+library, but pip cannot fetch AMD's by itself: install AMD's ROCm 7.2 packages
+into the same environment first, exactly as AMD describes for PyTorch on
+Windows (`rocm-sdk-core` and `rocm-sdk-libraries-custom` from repo.radeon.com;
+an environment that already runs AMD's PyTorch has them). The packages of the
+same names on PyPI are not AMD's. `python/tools/rocm_variant.py` says how the
+wheels are made.
