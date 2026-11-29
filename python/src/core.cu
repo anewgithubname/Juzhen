@@ -791,6 +791,18 @@ std::tuple<Matrix<D>, Matrix<D>> topk_axis(const Matrix<D> &m, int k, int axis, 
     if (k < 1 || (size_t)k > n)
         throw std::invalid_argument("k must be between 1 and " + std::to_string(n) + ", got " +
                                     std::to_string(k));
+    // On a GPU each group is one thread that goes through its numbers k times: right for the 2000
+    // rows of a nearest-neighbour search, slow for the one row of scores a language model samples
+    // from (the 40 largest of 4096: 1.8 ms on an RTX 4090, 3.5 ms on an RTX 4060, 18 ms with ROCm on
+    // a Radeon 8060S; 0.2 to 0.6 ms through the host). The positions are read on the host afterwards
+    // in any case, so a selection that is little work (about a millisecond there) is done there.
+    if constexpr (!std::is_same_v<D, float>) {
+        const size_t groups = axis == 0 ? m.num_col() : m.num_row();
+        if (groups * (size_t)k * n <= 1500000) {
+            auto [values, positions] = topk_axis(host(m), k, axis, largest);
+            return {to_device<D>(std::move(values)), to_device<D>(std::move(positions))};
+        }
+    }
     // the selection overwrites what it has taken, so it runs on a copy; with
     // the sign flipped, the smallest values are the largest
     const float sign = largest ? 1.0f : -1.0f;

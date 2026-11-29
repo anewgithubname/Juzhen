@@ -193,8 +193,10 @@ class TestFunctions:
         close(jz.abs(A), np.abs(a))
 
     @pytest.mark.parametrize("largest", [True, False])
-    def test_topk(self, device, rng, largest):
-        a, A = pair(rng, device, (6, 9))
+    # a GPU does a small selection on the host and a large one (the last shape) on the device
+    @pytest.mark.parametrize("shape", [(1, 9), (6, 9), (20, 9), (300, 1300)])
+    def test_topk(self, device, rng, largest, shape):
+        a, A = pair(rng, device, shape)
         order = np.argsort(-a if largest else a, axis=1, kind="stable")[:, :4]
         values, positions = jz.topk(A, 4, largest=largest)
         assert positions.tolist() == order.tolist()
@@ -204,7 +206,7 @@ class TestFunctions:
         close(values, np.take_along_axis(a, order, 1).T)
         assert A.numpy() == pytest.approx(a)  # the input is left alone
         with pytest.raises(ValueError, match="k must be"):
-            jz.topk(A, 10)
+            jz.topk(A, shape[1] + 1)
 
     def test_softmax_logsumexp(self, device, rng):
         a, A = pair(rng, device, (4, 6))
