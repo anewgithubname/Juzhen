@@ -65,8 +65,20 @@ and macOS on Apple silicon.
 
 ```
 pip install pyjuzhen          # CPU, and the GPU of a Mac (Metal)
-pip install pyjuzhen-cu12     # instead of it, for an NVIDIA GPU (CUDA 12)
+pip install pyjuzhen-cu12     # instead of it, for an NVIDIA GPU (CUDA 12), on Linux or Windows
+pip install pyjuzhen-rocm7    # instead of it, for an AMD GPU on Windows (ROCm 7)
 ```
+
+Install one of the three: they are the same `juzhen` module. The AMD package
+needs AMD's ROCm libraries in the same environment first. pip cannot find them
+by name (they are on AMD's server, not on PyPI), so install them by address
+before the package, a download of 1.1 GB:
+
+```
+pip install https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_core-7.2.1-py3-none-win_amd64.whl https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_libraries_custom-7.2.1-py3-none-win_amd64.whl
+```
+
+An environment that already runs AMD's PyTorch for Windows has them.
 
 ```python
 import numpy as np
