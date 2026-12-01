@@ -5,11 +5,10 @@
 # pyjuzhen-cu12) and ROCm on Windows (pyjuzhen-rocm7).
 #
 # A tag that starts with v (v0.1.1) also uploads them to PyPI, once every job has built and passed: the
-# wheels above as the project pyjuzhen, the CUDA wheels as the project pyjuzhen-cu12. The uploads use
-# PyPI's trusted publishing: PyPI knows this repository, this file and the environment "pypi" for both
-# projects, so no password or token is stored anywhere. The tag has to be the version in
-# python/pyproject.toml, which the projects share. The ROCm wheels are built and kept as artifacts but not
-# uploaded: there is no project pyjuzhen-rocm7 on PyPI yet.
+# wheels above as the project pyjuzhen, the CUDA wheels as the project pyjuzhen-cu12, the ROCm wheels as
+# the project pyjuzhen-rocm7. The uploads use PyPI's trusted publishing: PyPI knows this repository, this
+# file and the environment "pypi" for each of the three projects, so no password or token is stored
+# anywhere. The tag has to be the version in python/pyproject.toml, which the projects share.
 name: wheels
 
 on:
@@ -220,7 +219,7 @@ jobs:
 
   publish:
     name: publish to PyPI
-    needs: [build, cuda]
+    needs: [build, cuda, cuda-windows, rocm-windows]  # every build: a version is uploaded whole or not at all
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: pypi
@@ -246,7 +245,7 @@ jobs:
 
   publish-cuda:
     name: publish the CUDA wheels to PyPI
-    needs: [build, cuda, cuda-windows]
+    needs: [build, cuda, cuda-windows, rocm-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: pypi
@@ -265,6 +264,32 @@ jobs:
           for wheel in dist/*.whl; do
             case "$(basename "$wheel")" in
               pyjuzhen_cu12-"$version"-*) ;;
+              *) echo "::error::$wheel is not version $version (tag $GITHUB_REF_NAME)"; exit 1 ;;
+            esac
+          done
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-rocm:
+    name: publish the ROCm wheels to PyPI
+    needs: [build, cuda, cuda-windows, rocm-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write  # for PyPI's trusted publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rocm7-wheels-*
+          path: dist
+          merge-multiple: true
+      - name: The tag is the version of the wheels
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          ls dist
+          for wheel in dist/*.whl; do
+            case "$(basename "$wheel")" in
+              pyjuzhen_rocm7-"$version"-*) ;;
               *) echo "::error::$wheel is not version $version (tag $GITHUB_REF_NAME)"; exit 1 ;;
             esac
           done

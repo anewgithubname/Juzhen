@@ -22,7 +22,20 @@ It is the same module with `device="gpu"` on CUDA. It needs the NVIDIA driver
 and nothing else: pip brings the CUDA 12 libraries along as NVIDIA's own
 packages (about 1.4 GB). Install one of the two, not both: they are the same
 `juzhen` module. On a machine without the card it still imports and computes
-on the CPU. For an AMD card (ROCm) see Building.
+on the CPU.
+
+With an AMD card on Windows there is a third package, `pyjuzhen-rocm7` (from
+version 0.1.2, for Python 3.11 to 3.13). It needs AMD's ROCm libraries in the
+same environment, and pip cannot find those by name: they are on AMD's server,
+not on PyPI. Install them first (a download of 1.1 GB), then the package:
+
+```
+pip install https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_core-7.2.1-py3-none-win_amd64.whl https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_libraries_custom-7.2.1-py3-none-win_amd64.whl
+pip install pyjuzhen-rocm7
+```
+
+An environment that already runs AMD's PyTorch for Windows has the libraries,
+and only the second line is needed. More under Building.
 
 ```python
 import juzhen as jz
@@ -227,13 +240,13 @@ pytest python/tests
 
 On Windows build from a Visual Studio developer prompt (MSVC).
 
-For AMD cards on Windows the workflow also builds ROCm wheels, `pyjuzhen-rocm7`
-(kept with each run of the workflow; not on PyPI yet). They are the same module
-with `device="gpu"` on ROCm, for Radeon RX 7000 and RX 9000 cards and the
-Ryzen AI 300 and AI Max processors. Like the CUDA package they carry no GPU
-library, but pip cannot fetch AMD's by itself: install AMD's ROCm 7.2 packages
-into the same environment first, exactly as AMD describes for PyTorch on
-Windows (`rocm-sdk-core` and `rocm-sdk-libraries-custom` from repo.radeon.com;
-an environment that already runs AMD's PyTorch has them). The packages of the
-same names on PyPI are not AMD's. `python/tools/rocm_variant.py` says how the
-wheels are made.
+For AMD cards on Windows the workflow also builds ROCm wheels, the package
+`pyjuzhen-rocm7`. They are the same module with `device="gpu"` on ROCm, for
+Radeon RX 7000 and RX 9000 cards and the Ryzen AI 300 and AI Max processors.
+Like the CUDA package they carry no GPU library, but pip cannot fetch AMD's by
+itself: AMD's ROCm 7.2 packages go into the same environment first, exactly as
+AMD describes for PyTorch on Windows (`rocm-sdk-core` and
+`rocm-sdk-libraries-custom` from repo.radeon.com; the commands are at the top
+of this page). The packages of the same names on PyPI are not AMD's, which is
+why they cannot be requirements of the package. AMD's HIP SDK installer does
+not do instead. `python/tools/rocm_variant.py` says how the wheels are made.
